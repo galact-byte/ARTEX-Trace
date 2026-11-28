@@ -80,6 +80,7 @@ test('runtime harvest captures authenticated routes, responses, stubs, WS and SS
     child.once('error', err => { clearTimeout(timer); reject(err); });
     child.once('close', code => { clearTimeout(timer); resolve(code); });
   });
+  if (process.env.ARTEX_HARVEST_DIAGNOSTICS === '1') t.diagnostic(output);
   assert.equal(code, 0, output);
   const result = JSON.parse(await readFile(path.join(temp, 'runtime_api.json'), 'utf8'));
   assert.deepEqual(result.shell.links, ['/linked']);

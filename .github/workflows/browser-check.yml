@@ -12,8 +12,8 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        runner: [ubuntu-24.04, ubuntu-26.04]
-    runs-on: ${{ matrix.runner }}
+        browser: [chromium, google-chrome-stable]
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -36,4 +36,10 @@ jobs:
       - name: Exercise existing harvesting regression with browser diagnostics
         env:
           DEBUG: puppeteer:*
-        run: node --test skills/api-recon/scripts/runtime_harvest.test.mjs
+          ARTEX_HARVEST_DIAGNOSTICS: "1"
+          CHROMIUM: /usr/bin/${{ matrix.browser }}
+        run: |
+          for attempt in 1 2 3; do
+            echo "Browser regression pass $attempt: $CHROMIUM"
+            node --test skills/api-recon/scripts/runtime_harvest.test.mjs
+          done
