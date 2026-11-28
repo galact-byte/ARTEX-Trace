@@ -89,6 +89,11 @@ try {
         assert(clicked, `Button missing: ${text}`);
       };
       const waitText = (text) => page.waitForFunction((value) => document.body.innerText.includes(value), { timeout: 15000 }, text);
+      const closeEditor = async () => {
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("textarea", { hidden: true });
+        await page.waitForFunction(() => !document.querySelector('[data-slot="sheet-overlay"]') && getComputedStyle(document.body).pointerEvents !== "none", { timeout: 15000 });
+      };
       try {
         await page.goto(`${origin}/function/workspace/`, { waitUntil: "networkidle0", timeout: 30000 });
         await waitText("说明.txt");
@@ -128,8 +133,7 @@ try {
           await page.screenshot({ path: path.join(evidence, "edit-saved.png") });
           await clickText("下载");
           await page.waitForFunction(() => true);
-          await page.keyboard.press("Escape");
-          await page.waitForSelector("textarea", { hidden: true });
+          await closeEditor();
           failRead = true; await clickText("验证.txt"); await waitText("打开文件失败"); failRead = false;
           await page.screenshot({ path: path.join(evidence, "read-failure.png") });
           await page.waitForFunction(() => {
@@ -146,7 +150,7 @@ try {
           await clickText("report.txt"); await page.waitForSelector("textarea");
           assert.equal(await page.$eval("textarea", (input) => input.value), "既有任务报告");
           await page.screenshot({ path: path.join(evidence, "legacy-task-report.png") });
-          await page.keyboard.press("Escape"); await page.waitForSelector("textarea", { hidden: true });
+          await closeEditor();
           await clickText("工作空间"); await waitText("说明.txt");
           assert(!(await page.$eval("tbody", (table) => table.innerText)).includes("report.txt"));
           failList = true; await page.click('button[title="刷新"]'); await waitText("读取目录失败");
