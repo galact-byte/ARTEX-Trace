@@ -28,7 +28,12 @@ jobs:
           npm --prefix web audit
           npm --prefix skills/api-recon/scripts audit
       - name: Verify frontend types and browser harvesting on minimum Node version
+        env:
+          CHROMIUM: /usr/bin/google-chrome-stable
+          ARTEX_HARVEST_DIAGNOSTICS: "1"
         run: |
+          test -x "$CHROMIUM"
+          "$CHROMIUM" --version
           node web/node_modules/typescript/bin/tsc --noEmit -p web/tsconfig.json
           node --test skills/api-recon/scripts/runtime_harvest.test.mjs
 
