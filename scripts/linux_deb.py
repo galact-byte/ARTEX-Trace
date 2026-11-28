@@ -23,6 +23,20 @@ case "$1" in
       echo 'ARTEX Trace desktop requires Ubuntu 24.04.' >&2
       exit 1
     fi
+    for path in /opt /opt/artex-trace /opt/artex-trace/artex; do
+      if [ -L "$path" ]; then
+        echo "ARTEX Trace requires a non-linked installation path: $path" >&2
+        exit 1
+      fi
+      if [ -e "$path" ]; then
+        owner=$(stat -c '%u:%g' "$path")
+        mode=$(stat -c '%a' "$path")
+        if [ "$owner" != 0:0 ] || [ "$((0$mode & 06022))" -ne 0 ]; then
+          echo "ARTEX Trace requires a root-owned installation path without group/world write or set-ID permissions: $path" >&2
+          exit 1
+        fi
+      fi
+    done
     ;;
 esac
 """
@@ -74,7 +88,7 @@ def build_deb(source, destination, version, arch, icon=None):
     source, destination = pathlib.Path(source), pathlib.Path(destination)
     if arch not in ("amd64", "arm64") or destination.exists():
         raise ValueError("Unsupported architecture or existing package")
-    if source.is_symlink() or not (source / "artex").is_file():
+    if source.is_symlink() or (source / "artex").is_symlink() or not (source / "artex").is_file():
         raise ValueError("Missing or linked staging directory")
     root = source.resolve(strict=True)
     # PostgreSQL uses relative library links; absolute or escaping links cannot be installed.

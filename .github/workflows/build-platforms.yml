@@ -380,6 +380,10 @@ jobs:
           {
             cat /etc/os-release
             dpkg --print-architecture
+            # Hosted runners may customize /opt; record it, then use Ubuntu's root-owned baseline.
+            stat -c '%u:%g %a %n' /opt
+            sudo install -d -o root -g root -m 755 /opt
+            stat -c '%u:%g %a %n' /opt
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends xvfb dbus-x11 openbox xdotool scrot desktop-file-utils libglib2.0-bin
             sudo apt-get purge -y libgtk-4-dev libwebkitgtk-6.0-dev libgtk-4-1 libwebkitgtk-6.0-4

@@ -12,7 +12,7 @@ import tempfile
 
 from linux_deb import debian_version
 from platform_build import package_name
-from platform_smoke import ROOT, capture, desktop, wait_until, web
+from platform_smoke import ROOT, backend_ready, capture, desktop, port_free, status, wait_until, web
 
 PROFILE = pathlib.Path("/etc/apparmor.d/artex-trace")
 BINARY = pathlib.Path("/opt/artex-trace/artex")
@@ -59,8 +59,9 @@ def verify_install(version, binary_hash):
     restricted()
 
 
-def launch_menu(evidence):
-    with (evidence / "desktop-menu.log").open("wb") as log:
+def launch_menu(evidence, label):
+    data = pathlib.Path(os.environ["XDG_CONFIG_HOME"]) / "ARTEXTrace/data"
+    with (evidence / f"{label}.log").open("wb") as log:
         subprocess.run(["gio", "launch", "/usr/share/applications/artex-trace.desktop"], stdout=log, stderr=log, check=True)
         def window():
             result = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^ARTEX Trace$"], capture_output=True, text=True)
@@ -69,16 +70,24 @@ def launch_menu(evidence):
         pid = int(command("xdotool", "getwindowpid", target).strip())
         try:
             context = pathlib.Path(f"/proc/{pid}/attr/current").read_text().strip()
-            status = pathlib.Path(f"/proc/{pid}/status").read_text().splitlines()
-            uid = next(line for line in status if line.startswith("Uid:")).split()[1:]
+            process_status = pathlib.Path(f"/proc/{pid}/status").read_text().splitlines()
+            uid = next(line for line in process_status if line.startswith("Uid:")).split()[1:]
             if set(uid) != {str(os.getuid())} or not context.startswith("artex-trace ("):
                 raise AssertionError("Application menu did not launch an unprivileged confined process")
-            capture(evidence / "desktop-menu.png", process_id=pid)
+            def ready():
+                port = json.loads((data / "desktop.json").read_text(encoding="utf-8"))["port"]
+                return port if backend_ready(f"http://127.0.0.1:{port}/api/health") else False
+            port = wait_until(ready)
+            if status(f"http://127.0.0.1:{port}/api/tasks") != 401:
+                raise AssertionError("Application menu exposed the private desktop API")
+            capture(evidence / f"{label}.png", process_id=pid)
         finally:
             command("xdotool", "windowactivate", "--sync", target)
             command("xdotool", "key", "alt+F4")
             wait_until(lambda: not pathlib.Path(f"/proc/{pid}").exists(), seconds=30)
-    return {"ordinary_user_uid": os.getuid(), "apparmor_context": context, "menu_window_closed": True}
+    wait_until(lambda: port_free(port), seconds=10)
+    wait_until(lambda: not (data / "portable-postgres/pgdata/postmaster.pid").exists(), seconds=10)
+    return {"ordinary_user_uid": os.getuid(), "apparmor_context": context, "menu_window_closed": True, "port": port, "database_shutdown": True}
 
 
 def main():
@@ -111,6 +120,15 @@ def main():
             extracted = temporary / "original"
             command("dpkg-deb", "--raw-extract", archive, extracted)
             binary_hash = digest(extracted / "opt/artex-trace/artex")
+            # Only this disposable runner is altered; the installer must not repair shared parent permissions.
+            command("sudo", "-n", "chmod", "g+w", "/opt")
+            try:
+                rejected = command("sudo", "-n", "dpkg", "--unpack", archive, failure=True)
+                if "root-owned installation path" not in rejected or BINARY.exists() or profile_loaded():
+                    raise AssertionError("Unsafe installation parent was not rejected before unpacking or granting permissions")
+            finally:
+                command("sudo", "-n", "chmod", "g-w", "/opt")
+            result["unsafe_install_parent_rejected"] = True
             # Missing dependencies must not masquerade as a successful installation.
             command("sudo", "-n", "dpkg", "--unpack", archive)
             command("sudo", "-n", "dpkg", "--configure", "artex-trace", failure=True)
@@ -139,6 +157,12 @@ def main():
             verify_install(next_version, binary_hash)
             preserved()
             result["upgrade"] = {"ci_only_metadata_version": next_version, "unchanged_product_binary_sha256": binary_hash}
+            result["menu_after_upgrade"] = launch_menu(evidence, "desktop-menu-upgrade")
+            menu_data = pathlib.Path(os.environ["XDG_CONFIG_HOME"]) / "ARTEXTrace/data"
+            menu_sentinel = menu_data / "ci-user-data.txt"
+            menu_sentinel.write_text("preserve application-menu user data\n", encoding="utf-8")
+            for path in (menu_sentinel, menu_data / "portable-postgres/pgdata/PG_VERSION"):
+                retained[path] = digest(path)
 
             policy = PROFILE.read_text(encoding="utf-8")
             (evidence / "apparmor-before-failure.profile").write_text(policy, encoding="utf-8")
@@ -162,7 +186,10 @@ def main():
             command("sudo", "-n", "apt-get", "install", "-y", "--allow-downgrades", archive)
             verify_install(version, binary_hash)
             preserved()
-            result["menu"] = launch_menu(evidence)
+            result["menu_after_reinstall"] = launch_menu(evidence, "desktop-menu-reinstall")
+            if result["menu_after_upgrade"]["port"] != result["menu_after_reinstall"]["port"]:
+                raise AssertionError("Reinstallation lost the application-menu desktop origin")
+            preserved()
             result["remove_and_reinstall_preserved_data"] = True
             web_name = package_name(args.version, "web", "linux", args.arch)
             web_receipt = json.loads((ROOT / "dist" / (web_name + ".build.json")).read_text(encoding="utf-8"))

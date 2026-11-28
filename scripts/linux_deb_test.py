@@ -64,6 +64,23 @@ class LinuxDebTests(unittest.TestCase):
         self.assertIn("/usr/sbin/apparmor_parser -R", (control / "postrm").read_text())
         self.assertIn("24.04", (control / "preinst").read_text())
 
+    def test_preserves_internal_relative_runtime_library_links(self):
+        link = self.stage / "pgsql/bin/pg_ctl"
+        link.symlink_to("postgres")
+        payload, _ = self.build()
+        installed = payload / "opt/artex-trace/pgsql/bin/pg_ctl"
+        self.assertTrue(installed.is_symlink())
+        self.assertEqual(installed.readlink(), pathlib.Path("postgres"))
+        self.assertEqual(installed.read_bytes(), (self.stage / "pgsql/bin/postgres").read_bytes())
+
+    def test_rejects_linked_attachment_executable_even_within_payload(self):
+        binary = self.stage / "artex"
+        binary.rename(self.stage / "artex-real")
+        binary.symlink_to("artex-real")
+        with self.assertRaises(ValueError):
+            self.deb.build_deb(self.stage, self.output, "v0.5.1", "amd64")
+        self.assertFalse(self.output.exists())
+
     def test_debian_versions_sort_development_before_formal_release(self):
         version = self.deb.debian_version("dev-platforms-123")
         subprocess.run(["dpkg", "--compare-versions", version, "lt", "0.5.1"], check=True)

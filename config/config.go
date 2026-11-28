@@ -32,7 +32,7 @@ type Config struct {
 }
 
 // BaseDir anchors writable configuration and data. Portable binaries use their
-// own directory; macOS bundles and Linux AppImages use the user's config home.
+// own directory; macOS bundles and installed Linux desktops use the user's config home.
 func BaseDir() string {
 	base, _ := processDirectories()
 	return base
@@ -70,7 +70,7 @@ func runtimeDirectories(platform, executable, userConfig, appDir string) (base, 
 		resources = filepath.Join(contents, "Resources")
 	} else if platform == "linux" && appDir != "" && filepath.Clean(executable) == filepath.Join(filepath.Clean(appDir), "usr", "bin", "artex") {
 		resources = filepath.Join(appDir, "usr", "share", "artex")
-	} else {
+	} else if platform != "linux" || filepath.Clean(executable) != filepath.FromSlash("/opt/artex-trace/artex") {
 		return base, resources, nil
 	}
 	if userConfig == "" {
