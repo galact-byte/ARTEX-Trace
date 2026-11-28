@@ -1,6 +1,14 @@
 name: Cross-platform builds
 
 on:
+  workflow_call:
+    inputs:
+      phase:
+        type: string
+        default: full
+      version:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       phase:
@@ -135,7 +143,7 @@ jobs:
     env:
       GOTOOLCHAIN: local
       CGO_ENABLED: ${{ matrix.cgo }}
-      BUILD_VERSION: dev-platforms-${{ github.run_number }}
+      BUILD_VERSION: ${{ inputs.version || format('dev-platforms-{0}', github.run_number) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

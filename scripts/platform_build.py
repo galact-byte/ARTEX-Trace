@@ -168,8 +168,12 @@ def build(args):
             executable.mkdir(parents=True)
             stage.rename(resources)
             shutil.move(resources / "artex", executable / "artex")
+            release_version = re.fullmatch(r"v?(\d+\.\d+\.\d+)(?:[-+][0-9A-Za-z.-]+)?", args.version)
+            development_build = re.fullmatch(r"dev-platforms-(\d+)", args.version)
+            short_version = release_version[1] if release_version else "0.0.0"
+            bundle_version = short_version if release_version else development_build[1] if development_build else "1"
             with (app / "Contents/Info.plist").open("wb") as destination:
-                plistlib.dump({"CFBundleExecutable": "artex", "CFBundleIdentifier": "io.artex.trace", "CFBundleName": "ARTEX Trace", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "0.5.0", "CFBundleVersion": "1", "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "15.0"}, destination)
+                plistlib.dump({"CFBundleExecutable": "artex", "CFBundleIdentifier": "io.artex.trace", "CFBundleName": "ARTEX Trace", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": short_version, "CFBundleVersion": bundle_version, "CFBundleGetInfoString": args.version, "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "15.0"}, destination)
             run("codesign", "--force", "--deep", "--sign", "-", app)
             run("codesign", "--verify", "--deep", "--strict", app)
             archive = dist / (name + ".zip")
