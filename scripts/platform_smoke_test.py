@@ -3,6 +3,7 @@
 import http.server
 import json
 import pathlib
+import socket
 import struct
 import subprocess
 import sys
@@ -37,6 +38,27 @@ class BackendHealthTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=5)
+
+
+class OriginConflictTests(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", "POSIX TCP TIME_WAIT reuse")
+    def test_released_origin_remains_reservable_after_server_active_close(self):
+        with socket.create_server(("127.0.0.1", 0)) as original:
+            port = original.getsockname()[1]
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as client:
+                accepted, _ = original.accept()
+                accepted.close()
+                self.assertEqual(client.recv(1), b"")
+        # An absent listener may still have server-side TCP TIME_WAIT entries.
+        with smoke.occupy_origin(port) as blocker:
+            self.assertEqual(blocker.getsockname(), ("127.0.0.1", port))
+            with socket.create_connection(("127.0.0.1", port), timeout=2):
+                pass
+
+    def test_conflict_reservation_does_not_steal_a_live_listener(self):
+        with socket.create_server(("127.0.0.1", 0)) as original:
+            with self.assertRaises(OSError):
+                smoke.occupy_origin(original.getsockname()[1])
 
 
 class SmokeEvidenceTests(unittest.TestCase):

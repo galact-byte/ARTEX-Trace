@@ -45,6 +45,17 @@ def port_free(port):
         return connection.connect_ex(("127.0.0.1", port)) != 0
 
 
+def occupy_origin(port):
+    blocker = socket.socket()
+    try:
+        blocker.bind(("127.0.0.1", port))
+        blocker.listen()
+    except OSError:
+        blocker.close()
+        raise
+    return blocker
+
+
 def capture(destination, process_id=None):
     if sys.platform == "win32":
         if not isinstance(process_id, int) or process_id <= 0:
@@ -120,9 +131,7 @@ def desktop(receipt, evidence):
     blocker = None
     for attempt in range(3):
         if attempt == 2:
-            blocker = socket.socket()
-            blocker.bind(("127.0.0.1", origin))
-            blocker.listen()
+            blocker = occupy_origin(origin)
         command = [str(binary)]
         if sys.platform == "linux":
             command.append("--appimage-extract-and-run")
