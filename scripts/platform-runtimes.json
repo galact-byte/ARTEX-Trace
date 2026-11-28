@@ -1,0 +1,14 @@
+{
+  "postgresql": {
+    "version": "16.16",
+    "url": "https://ftp.postgresql.org/pub/source/v16.16/postgresql-16.16.tar.bz2",
+    "sha256": "9d5cd8633043b75740d5d59749c6b7365e6aeb53c47098b1a5e80bb18f87881a",
+    "verification": "PostgreSQL official source archive SHA-256"
+  },
+  "webview2_arm64": {
+    "version": "158.0.4370.45",
+    "url": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/c1261e7b-e4ea-4c30-b939-e7551d5996c1/Microsoft.WebView2.FixedVersionRuntime.158.0.4370.45.arm64.cab",
+    "sha256": "87e5be2e0490b40109cc1a2b21a64ceab8a07811378d2ad4901fc2a06bb23cad",
+    "verification": "Microsoft Corporation Authenticode verified for CAB and executable on native Windows ARM64 in CI run 46026929042; local SHA-256 pin, not an official Microsoft hash"
+  }
+}

@@ -1,0 +1,214 @@
+name: Cross-platform builds
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Validation phase
+        type: choice
+        options: [contracts, update-check, verify-runtime, full]
+        default: full
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cross-platform-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-arm-runtime:
+    if: contains(github.event.head_commit.message, '[verify-arm-runtime]') || inputs.phase == 'verify-runtime'
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify official ARM64 WebView2 signatures
+        shell: pwsh
+        run: ./scripts/fetch-windows-runtimes.ps1 -Architecture arm64 -VerifyWebViewOnly
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm64-runtime-verification
+          path: ${{ runner.temp }}/artex-runtimes-arm64/runtime-verification.json
+          if-no-files-found: error
+
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Runtime directory contracts
+        run: go test -p 1 ./config -count=1 -v
+      - name: Bundled resource contracts
+        if: ${{ !cancelled() }}
+        run: go test -p 1 ./internal/desktop -run PrepareResources -count=1 -v
+      - name: Native database ownership contracts
+        if: ${{ !cancelled() }}
+        run: go test -p 1 ./internal/portablepg -run RejectsUnownedData -count=1 -v
+      - name: Windows architecture contracts
+        if: ${{ !cancelled() }}
+        run: go test -p 1 ./internal/windowsbuild -run RejectUnsupportedWindowsArchitecture -count=1 -v
+      - name: Packaging and lifecycle script contracts
+        if: ${{ !cancelled() }}
+        run: python3 -B -m unittest discover -s scripts -p '*_test.py' -v
+
+  update-check:
+    if: inputs.phase == 'update-check'
+    needs: contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Exercise release checks and reject write operations
+        shell: bash
+        run: |
+          go test -p 1 ./selfupdate ./server -run '^Test(PublicRelease|Release|Update)' -count=1 -v 2>&1 | tee "$RUNNER_TEMP/update-check.log"
+      - name: Save update check evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: update-check-evidence
+          path: ${{ runner.temp }}/update-check.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  frontend:
+    if: inputs.phase == 'full' || contains(github.event.head_commit.message, '[build-platforms]')
+    needs: contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Test and export shared frontend
+        env:
+          NEXT_EXPORT: "1"
+        run: |
+          npm --prefix web ci --no-audit --no-fund
+          (cd web && npx tsc --noEmit && node --test src/lib/*.test.mjs)
+          npm --prefix web run build
+          printf '%s' "$GITHUB_SHA" > web/out/SOURCE_REVISION
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shared-frontend
+          path: web/out/
+          if-no-files-found: error
+          retention-days: 7
+
+  native:
+    needs: [contracts, frontend]
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - { os: windows, arch: amd64, runner: windows-2025, cgo: "0" }
+          - { os: windows, arch: arm64, runner: windows-11-arm, cgo: "0" }
+          - { os: darwin, arch: amd64, runner: macos-15-intel, cgo: "1" }
+          - { os: darwin, arch: arm64, runner: macos-15, cgo: "1" }
+          - { os: linux, arch: amd64, runner: ubuntu-24.04, cgo: "1" }
+          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm, cgo: "1" }
+    name: ${{ matrix.os }}-${{ matrix.arch }} desktop + web
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: ${{ matrix.cgo }}
+      BUILD_VERSION: dev-platforms-${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: shared-frontend
+          path: server/webui/dist
+      - name: Verify embedded frontend source
+        run: test "$(cat server/webui/dist/SOURCE_REVISION)" = "$GITHUB_SHA"
+      - name: Install Linux build and desktop dependencies
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev patchelf desktop-file-utils libgdk-pixbuf2.0-bin librsvg2-bin libfuse2t64 xvfb dbus-x11 openbox xdotool scrot
+      - name: Restore native Go dependencies
+        run: go mod download
+      - name: Fetch verified Windows runtimes
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: ./scripts/fetch-windows-runtimes.ps1 -Architecture ${{ matrix.arch }}
+      - uses: actions/cache@v4
+        if: matrix.os != 'windows'
+        id: postgres-cache
+        with:
+          path: ${{ runner.temp }}/native-pgsql
+          key: pgsql-16.16-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_unix_postgres.py', 'scripts/platform-runtimes.json') }}
+      - name: Build verified official PostgreSQL source
+        if: matrix.os != 'windows' && steps.postgres-cache.outputs.cache-hit != 'true'
+        run: python3 -B scripts/build_unix_postgres.py --prefix "$RUNNER_TEMP/native-pgsql"
+      - name: Configure native PostgreSQL runtime
+        if: matrix.os != 'windows'
+        run: |
+          echo "ARTEX_POSTGRES_DIR=$RUNNER_TEMP/native-pgsql" >> "$GITHUB_ENV"
+          echo "ARTEX_TEST_PG_BIN=$RUNNER_TEMP/native-pgsql/bin" >> "$GITHUB_ENV"
+      - name: Native regressions and real database lifecycle
+        run: python -B scripts/native_checks.py
+      - name: Install pinned Wails AppImage tool
+        if: matrix.os == 'linux'
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+      - name: Package desktop client and Web server
+        run: |
+          python -B scripts/platform_build.py --version "$BUILD_VERSION" --arch "${{ matrix.arch }}" --kind desktop
+          python -B scripts/platform_build.py --version "$BUILD_VERSION" --arch "${{ matrix.arch }}" --kind web
+      - name: Exercise unmodified packaged binaries
+        if: matrix.os != 'linux'
+        run: python -B scripts/platform_smoke.py --version "$BUILD_VERSION" --arch "${{ matrix.arch }}"
+      - name: Exercise Linux AppImage and Web server
+        if: matrix.os == 'linux'
+        run: |
+          xvfb-run -a -s '-screen 0 1440x1000x24' dbus-run-session -- sh -c 'openbox >/tmp/artex-openbox.log 2>&1 & python3 -B scripts/platform_smoke.py --version "$BUILD_VERSION" --arch "${{ matrix.arch }}"'
+      - name: Save build and native test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}-${{ matrix.arch }}-evidence
+          path: |
+            dist/evidence/
+            dist/*.build.json
+            ${{ runner.temp }}/artex-runtimes-${{ matrix.arch }}/runtime-verification.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Upload verified desktop and Web packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}-${{ matrix.arch }}-packages
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.AppImage
+            dist/SHA256SUMS
+            dist/*.build.json
+          if-no-files-found: error
+          retention-days: 14

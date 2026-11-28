@@ -1,0 +1,155 @@
+name: Archive historical releases
+
+on:
+  workflow_dispatch:
+    inputs:
+      manifest:
+        description: Historical source snapshots and verified asset transfer manifest
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: archive-historical-releases
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ARCHIVE_MANIFEST: ${{ inputs.manifest }}
+    steps:
+      - name: Verify historical files and stage release drafts
+        shell: python
+        run: |
+          import datetime
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import tempfile
+          import urllib.parse
+          import urllib.request
+
+          repo = os.environ['GITHUB_REPOSITORY']
+          baseline = 'e6ec56999175509551a1e43a3ee3b053d0941bd9'
+          manifest = json.loads(os.environ['ARCHIVE_MANIFEST'])
+          releases = manifest['releases']
+          assert {r['tag'] for r in releases} == {'v0.4.2', 'v0.4.3', 'v0.5.0'}
+          assert len(releases) == 3
+
+          def api(path, payload=None):
+              command = ['gh', 'api', f'repos/{repo}/{path}']
+              if payload is not None:
+                  command += ['--method', 'POST', '--input', '-']
+              result = subprocess.run(command, input=json.dumps(payload) if payload is not None else None,
+                                      text=True, capture_output=True, check=True)
+              return json.loads(result.stdout)
+
+          # Validate every input before creating any public refs or drafts.
+          for release in releases:
+              for field in ('snapshot_commit', 'source_tree', 'original_commit'):
+                  assert re.fullmatch('[0-9a-f]{40}', release[field]), field
+              commit = api('git/commits/' + release['snapshot_commit'])
+              assert [p['sha'] for p in commit['parents']] == [baseline]
+              assert commit['tree']['sha'] == release['source_tree']
+              assets = release['assets']
+              assert len(assets) == 3 and len({a['name'] for a in assets}) == 3
+              assert sum(a['name'] == 'SHA256SUMS' for a in assets) == 1
+              assert release['name'] and release['body']
+              for asset in assets:
+                  name = asset['name']
+                  assert name == 'SHA256SUMS' or re.fullmatch(r'artex-' + re.escape(release['tag']) + r'-[a-z0-9-]+\.zip', name)
+                  assert isinstance(asset['size'], int) and asset['size'] > 0
+                  assert re.fullmatch('[0-9a-f]{64}', asset['sha256'])
+                  url = urllib.parse.urlsplit(asset['url'])
+                  assert url.scheme == 'https' and url.hostname == 'release-assets.githubusercontent.com'
+                  assert url.username is None and url.password is None
+
+          receipts = []
+          for release in releases:
+              tag = release['tag']
+              with tempfile.TemporaryDirectory(prefix='artex-archive-') as temporary:
+                  folder = Path(temporary)
+                  for asset in release['assets']:
+                      digest = hashlib.sha256()
+                      size = 0
+                      with urllib.request.urlopen(asset['url'], timeout=180) as response, (folder / asset['name']).open('wb') as output:
+                          while chunk := response.read(1024 * 1024):
+                              size += len(chunk)
+                              assert size <= asset['size'], 'Asset exceeds declared size'
+                              digest.update(chunk)
+                              output.write(chunk)
+                      assert size == asset['size'] and digest.hexdigest() == asset['sha256'], asset['name']
+                      print('SOURCE_VERIFIED', tag, asset['name'], size, digest.hexdigest(), flush=True)
+                  sums = {}
+                  for line in (folder / 'SHA256SUMS').read_text(encoding='utf-8-sig').splitlines():
+                      match = re.fullmatch(r'([0-9a-fA-F]{64})  ([^/\\]+\.zip)', line)
+                      assert match, 'Invalid checksum manifest'
+                      digest, name = match.groups()
+                      assert name not in sums
+                      sums[name] = digest.lower()
+                  assert sums == {a['name']: a['sha256'] for a in release['assets'] if a['name'] != 'SHA256SUMS'}
+
+                  refs = api('git/matching-refs/tags/' + tag)
+                  exact = [r for r in refs if r['ref'] == 'refs/tags/' + tag]
+                  if exact:
+                      reference = exact[0]['object']
+                      assert reference['type'] == 'tag'
+                      annotation = api('git/tags/' + reference['sha'])
+                      assert annotation['object']['sha'] == release['snapshot_commit']
+                  else:
+                      annotation = api('git/tags', {
+                          'tag': tag, 'message': 'Historical source snapshot; original build commit: ' + release['original_commit'],
+                          'object': release['snapshot_commit'], 'type': 'commit',
+                      })
+                      # GITHUB_TOKEN refs do not trigger a new build of unchanged historical code.
+                      api('git/refs', {'ref': 'refs/tags/' + tag, 'sha': annotation['sha']})
+                  existing = [r for r in api('releases?per_page=100') if r['tag_name'] == tag]
+                  assert len(existing) <= 1
+                  if existing:
+                      draft = existing[0]
+                      assert draft['draft'] and draft['body'] == release['body'] and draft['name'] == release['name']
+                  else:
+                      draft = api('releases', {'tag_name': tag, 'name': release['name'], 'body': release['body'],
+                                                'draft': True, 'prerelease': False, 'make_latest': 'false'})
+                  uploaded = {a['name']: a for a in draft['assets']}
+                  expected_names = {a['name'] for a in release['assets']}
+                  assert set(uploaded) <= expected_names
+                  for asset in release['assets']:
+                      if asset['name'] not in uploaded:
+                          endpoint = draft['upload_url'].split('{')[0] + '?' + urllib.parse.urlencode({'name': asset['name']})
+                          with (folder / asset['name']).open('rb') as body:
+                              request = urllib.request.Request(endpoint, data=body, method='POST', headers={
+                                  'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                                  'Content-Type': 'application/octet-stream', 'Content-Length': str(asset['size']),
+                                  'Accept': 'application/vnd.github+json',
+                              })
+                              with urllib.request.urlopen(request, timeout=300) as response:
+                                  uploaded[asset['name']] = json.load(response)
+                      result = uploaded[asset['name']]
+                      assert result['state'] == 'uploaded' and result['size'] == asset['size']
+                      assert result['digest'] == 'sha256:' + asset['sha256']
+                      print('DESTINATION_VERIFIED', tag, asset['name'], result['digest'], flush=True)
+                  final = api('releases/' + str(draft['id']))
+                  assert final['draft'] and final['body'] == release['body']
+                  assert {a['name'] for a in final['assets']} == expected_names
+                  receipts.append({'tag': tag, 'release_id': final['id'], 'snapshot_commit': release['snapshot_commit'],
+                                   'original_commit': release['original_commit'], 'source_tree': release['source_tree'],
+                                   'assets': [{k: a[k] for k in ('name', 'size', 'digest')} for a in final['assets']]})
+          evidence = Path(os.environ['RUNNER_TEMP']) / 'archive-receipt.json'
+          evidence.write_text(json.dumps(receipts, indent=2) + '\n', encoding='utf-8')
+          print('ALL_HISTORICAL_DRAFTS_VERIFIED', flush=True)
+      - name: Save checksum and source mapping receipts
+        uses: actions/upload-artifact@v4
+        with:
+          name: historical-release-receipts
+          path: ${{ runner.temp }}/archive-receipt.json
+          if-no-files-found: error
+          retention-days: 30
