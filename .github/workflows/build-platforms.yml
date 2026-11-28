@@ -22,7 +22,7 @@ on:
       platform:
         description: Native platform to validate (full phase only)
         type: choice
-        options: [all, windows-arm64]
+        options: [all, windows-arm64, darwin]
         default: all
 
 permissions:
@@ -192,6 +192,9 @@ jobs:
         include: >-
           ${{ fromJSON(inputs.platform == 'windows-arm64' &&
           '[{"os":"windows","arch":"arm64","runner":"windows-11-arm","cgo":"0"}]' ||
+          inputs.platform == 'darwin' &&
+          '[{"os":"darwin","arch":"amd64","runner":"macos-15-intel","cgo":"1"},
+          {"os":"darwin","arch":"arm64","runner":"macos-15","cgo":"1"}]' ||
           '[{"os":"windows","arch":"amd64","runner":"windows-2025","cgo":"0"},
           {"os":"windows","arch":"arm64","runner":"windows-11-arm","cgo":"0"},
           {"os":"darwin","arch":"amd64","runner":"macos-15-intel","cgo":"1"},
