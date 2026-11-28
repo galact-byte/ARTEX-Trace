@@ -44,7 +44,7 @@ func TestUpdateCheckSelectsCurrentDeliveryWithoutStaging(t *testing.T) {
 		t.Run(delivery, func(t *testing.T) {
 			ext := ".zip"
 			if runtime.GOOS == "linux" && delivery == "desktop" {
-				ext = ".AppImage"
+				ext = ".deb"
 			} else if runtime.GOOS != "windows" && delivery == "web" {
 				ext = ".tar.gz"
 			}
