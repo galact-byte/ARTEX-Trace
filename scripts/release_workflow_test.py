@@ -1,0 +1,63 @@
+"""执行真实工作流的发布命令，仅隔离 GitHub 写操作。"""
+
+import os
+import pathlib
+import re
+import subprocess
+import tempfile
+import textwrap
+import unittest
+
+
+@unittest.skipIf(os.name == "nt", "Release workflow uses the Ubuntu Bash runner")
+class ReleaseWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        workflow = pathlib.Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
+        blocks = re.findall(r"^        run: \|\n((?:          .*\n|[ \t]*\n)+)", workflow.read_text(encoding="utf-8"), re.MULTILINE)
+        commands = [textwrap.dedent(block) for block in blocks if "gh release create " in block]
+        self.assertEqual(len(commands), 1, "Expected one release creation command")
+        self.script = commands[0]
+        (self.root / "dist").mkdir()
+        (self.root / "dist/SHA256SUMS").write_text("fixture\n", encoding="utf-8")
+        (self.root / "dist/artex-fixture.zip").write_bytes(b"not an executable product")
+        (self.root / "releases").mkdir()
+        (self.root / "releases/v0.5.2.md").write_text("## 修复\n\n发行说明。\n", encoding="utf-8")
+        binary = self.root / "bin"
+        binary.mkdir()
+        gh = binary / "gh"
+        gh.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$CALL_LOG"\nexit "${GH_EXIT:-0}"\n', encoding="utf-8")
+        gh.chmod(0o755)
+        self.log = self.root / "calls.txt"
+        self.env = os.environ | {"PATH": str(binary) + os.pathsep + os.environ["PATH"], "RELEASE_VERSION": "v0.5.2", "CALL_LOG": str(self.log)}
+
+    def run_release(self):
+        return subprocess.run(["bash", "-e", "-c", self.script], cwd=self.root, env=self.env, capture_output=True, text=True)
+
+    def test_default_publishes_formal_release_with_verified_tag_and_maintained_notes(self):
+        result = self.run_release()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        arguments = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(arguments[:3], ["release", "create", "v0.5.2"])
+        self.assertIn("--verify-tag", arguments)
+        self.assertNotIn("--draft", arguments, "Successful verified release must not stop as a draft")
+        self.assertNotIn("--prerelease", arguments)
+        self.assertNotIn("--clobber", arguments)
+        self.assertIn("dist/SHA256SUMS", arguments)
+        self.assertIn("dist/artex-fixture.zip", arguments)
+        self.assertEqual(arguments[arguments.index("--notes-file") + 1], "releases/v0.5.2.md")
+
+    def test_github_failure_propagates_without_retry_or_replacing_existing_assets(self):
+        self.env["GH_EXIT"] = "17"
+        result = self.run_release()
+        self.assertEqual(result.returncode, 17)
+        arguments = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(arguments.count("create"), 1)
+        self.assertNotIn("delete", arguments)
+        self.assertNotIn("--clobber", arguments)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
