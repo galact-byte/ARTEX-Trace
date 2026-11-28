@@ -17,7 +17,7 @@ on:
       phase:
         description: Validation phase
         type: choice
-        options: [contracts, capture-check, linux-sandbox-check, update-check, update-ui, verify-runtime, full]
+        options: [contracts, capture-check, startup-check, linux-sandbox-check, update-check, update-ui, verify-runtime, full]
         default: full
       platform:
         description: Native platform to validate (full phase only)
@@ -33,6 +33,44 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  startup-check:
+    if: inputs.phase == 'startup-check' || inputs.phase == 'full' || contains(github.event.head_commit.message, '[build-platforms]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install native window test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus-x11 apparmor
+      - name: Build isolated startup regression at the approved attachment path
+        run: |
+          go test -c -tags desktop -o "$RUNNER_TEMP/artex-startup-test" ./cmd/artex
+          sudo install -D -m 0755 "$RUNNER_TEMP/artex-startup-test" /opt/artex-trace/artex
+          python3 -B -c 'from scripts.linux_deb import POLICY; print(POLICY, end="")' | sudo tee /etc/apparmor.d/artex-trace > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/artex-trace
+      - name: Verify initial document readiness and exactly-once startup
+        shell: bash
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            xvfb-run -a dbus-run-session -- /opt/artex-trace/artex -test.run '^TestDesktopBackendWaitsForLoadingDocumentAndStartsOnce$' -test.timeout=30s -test.v 2>&1 | tee "$RUNNER_TEMP/startup-$attempt.log"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-startup-check
+          path: ${{ runner.temp }}/startup-*.log
+          if-no-files-found: warn
+          retention-days: 14
+
   verify-arm-runtime:
     if: contains(github.event.head_commit.message, '[verify-arm-runtime]') || inputs.phase == 'verify-runtime'
     runs-on: windows-11-arm

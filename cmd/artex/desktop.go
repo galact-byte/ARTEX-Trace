@@ -25,7 +25,6 @@ import (
 	"github.com/Autumn-27/artex/selfupdate"
 	"github.com/Autumn-27/artex/server"
 	"github.com/wailsapp/wails/v3/pkg/application"
-	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
 const desktopBuild = true
@@ -132,7 +131,7 @@ func runDesktop(dataDir, proxy string) int {
 		DevToolsEnabled:  false,
 	})
 	mainWindow.Store(window)
-	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+	onDesktopReady(window, func() {
 		startupMu.Lock()
 		if closing {
 			startupMu.Unlock()
