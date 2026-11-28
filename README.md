@@ -98,7 +98,7 @@ Token 预算控制模型用量，不等同于费用封顶；异常中断的请�
 
 ## 项目来源
 
-本项目基于 [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX) 的 **0.3.15** 版本独立维护，上游基线为 [`e6ec569`](https://github.com/galact-byte/ARTEX-Trace/commit/e6ec56999175509551a1e43a3ee3b053d0941bd9)。保留原项目与贡献者的提交历史、版权和许可证；原作者仓库目前已停止公开访问。
+本项目基于 [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX) 的 **0.3.15** 版本独立维护，上游基线为 [`e6ec569`](https://github.com/galact-byte/ARTEX-Trace/commit/e6ec56999175509551a1e43a3ee3b053d0941bd9)。保留原项目与贡献者的版权和许可证；原作者仓库目前已停止公开访问。
 
 - Agent 能力使用 [norma](https://github.com/Autumn-27/norma)，资产同步对接 [ScopeSentry](https://github.com/Autumn-27/ScopeSentry)。
 - 审批详情展示参考 [AegisHook](https://github.com/RuoJi6/AegisHook/blob/main/web/src/components/CallDetail.vue)，其他参考包括 [Cairn](https://github.com/oritera/Cairn)。
