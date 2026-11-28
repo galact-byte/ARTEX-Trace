@@ -22,7 +22,7 @@ on:
       platform:
         description: Native platform to validate (full phase only)
         type: choice
-        options: [all, windows-arm64, darwin]
+        options: [all, windows-arm64, darwin, linux]
         default: all
 
 permissions:
@@ -228,6 +228,9 @@ jobs:
           inputs.platform == 'darwin' &&
           '[{"os":"darwin","arch":"amd64","runner":"macos-15-intel","cgo":"1"},
           {"os":"darwin","arch":"arm64","runner":"macos-15","cgo":"1"}]' ||
+          inputs.platform == 'linux' &&
+          '[{"os":"linux","arch":"amd64","runner":"ubuntu-24.04","cgo":"1"},
+          {"os":"linux","arch":"arm64","runner":"ubuntu-24.04-arm","cgo":"1"}]' ||
           '[{"os":"windows","arch":"amd64","runner":"windows-2025","cgo":"0"},
           {"os":"windows","arch":"arm64","runner":"windows-11-arm","cgo":"0"},
           {"os":"darwin","arch":"amd64","runner":"macos-15-intel","cgo":"1"},
@@ -293,10 +296,63 @@ jobs:
       - name: Exercise unmodified packaged binaries
         if: matrix.os != 'linux'
         run: python -B scripts/platform_smoke.py --version "$BUILD_VERSION" --arch "${{ matrix.arch }}"
+      - name: Allow user namespaces only for the packaged AppImage on this runner
+        if: matrix.os == 'linux'
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$GITHUB_ACTIONS" = true
+          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+          test -z "${WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS:-}"
+          if unshare --user --map-root-user -- true; then
+            echo 'Unrelated process unexpectedly bypassed user namespace restrictions' >&2
+            exit 1
+          fi
+          python3 -B - <<'PY'
+          import json, os, pathlib, re
+          root = pathlib.Path.cwd().resolve()
+          name = f'artex-{os.environ["BUILD_VERSION"]}-desktop-linux-{os.environ["TARGET_ARCH"]}'
+          receipt = json.loads((root / 'dist' / (name + '.build.json')).read_text(encoding='utf-8'))
+          binary = pathlib.Path(receipt['desktop_path']).resolve(strict=True)
+          if binary.parent != root / 'dist' or binary.name != name + '.AppImage' or not re.fullmatch(r'/[A-Za-z0-9_./-]+', str(binary)):
+              raise ValueError('AppArmor attachment must be the exact packaged AppImage path')
+          evidence = root / 'dist/evidence'
+          evidence.mkdir(exist_ok=True)
+          policy = 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile artex-ci "' + str(binary) + '" flags=(default_allow) {\n  userns,\n}\n'
+          with (evidence / 'artex-ci.apparmor').open('x', encoding='utf-8') as stream:
+              stream.write(policy)
+          print(policy)
+          PY
+          sudo apparmor_parser -a dist/evidence/artex-ci.apparmor
+          touch "$RUNNER_TEMP/artex-ci-profile-loaded"
+          sudo grep '^artex-ci ' /sys/kernel/security/apparmor/profiles
+          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+          if unshare --user --map-root-user -- true; then
+            echo 'Path-limited profile unexpectedly allowed an unrelated process' >&2
+            exit 1
+          fi
       - name: Exercise Linux AppImage and Web server
         if: matrix.os == 'linux'
         run: |
           xvfb-run -a -s '-screen 0 1440x1000x24' dbus-run-session -- sh -c 'openbox >/tmp/artex-openbox.log 2>&1 & python3 -B scripts/platform_smoke.py --version "$BUILD_VERSION" --arch "${{ matrix.arch }}"'
+      - name: Remove runner-only AppArmor profile and verify restrictions remain
+        if: always() && matrix.os == 'linux'
+        run: |
+          if test -f "$RUNNER_TEMP/artex-ci-profile-loaded"; then
+            {
+              sudo apparmor_parser -R dist/evidence/artex-ci.apparmor
+              if sudo grep '^artex-ci ' /sys/kernel/security/apparmor/profiles; then
+                echo 'Runner-only AppArmor profile was not removed' >&2
+                exit 1
+              fi
+              test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+              if unshare --user --map-root-user -- true; then
+                echo 'Unrelated process unexpectedly bypassed restrictions after cleanup' >&2
+                exit 1
+              fi
+              echo 'Runner profile removed; global user namespace restriction remains enabled'
+            } 2>&1 | tee dist/evidence/apparmor-cleanup.log
+          fi
       - name: Save build and native test evidence
         if: always()
         uses: actions/upload-artifact@v4
