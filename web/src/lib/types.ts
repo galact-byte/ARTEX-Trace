@@ -349,13 +349,14 @@ export interface CoverageAssetRefs {
   findings: CoverageAssetRef[];
 }
 
-// ---- Workspace file manager (workDir) ----
+// ---- Workspace file manager ----
 export interface WorkspaceEntry {
   name: string;
   path: string; // workspace-relative, forward slashes
   dir: boolean;
   size: number;
   mtime: number; // unix millis
+  protected?: boolean;
 }
 export interface WorkspaceListing {
   path: string;

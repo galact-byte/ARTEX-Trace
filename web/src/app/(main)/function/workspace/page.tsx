@@ -109,6 +109,7 @@ export default function WorkspacePage() {
   };
 
   const del = (e: WorkspaceEntry) => {
+    if (e.protected) return;
     if (!window.confirm(`确认删除 ${e.dir ? "目录" : "文件"} “${e.name}”？${e.dir ? "（含其下所有内容）" : ""}`))
       return;
     api
@@ -185,6 +186,10 @@ export default function WorkspacePage() {
         </div>
       </div>
 
+      <p className="text-muted-foreground text-sm">
+        此处仅管理工作文件。数据库等运行数据已隔离；tasks、sessions、drafts 产物入口不能整体删除。
+      </p>
+
       <Card>
         <CardContent className="p-0">
           <Table>
@@ -245,7 +250,9 @@ export default function WorkspacePage() {
                         variant="ghost"
                         size="icon"
                         className="text-destructive size-7"
-                        title="删除"
+                        title={e.protected ? "产物入口不能整体删除" : "删除"}
+                        aria-label={e.protected ? `${e.name} 产物入口不能整体删除` : `删除 ${e.name}`}
+                        disabled={e.protected}
                         onClick={() => del(e)}
                       >
                         <Trash2Icon className="size-3.5" />
