@@ -149,7 +149,7 @@ class WindowCaptureTests(unittest.TestCase):
             code = (
                 "import pathlib,sys,tkinter; window=tkinter.Tk(); "
                 "window.title('ARTEX capture boundary fixture'); "
-                "window.geometry('180x100+40+40'); window.update(); "
+                "window.geometry('180x100+40+40'); window.configure(background='#ff0000'); window.update(); "
                 "pathlib.Path(sys.argv[1]).touch(); window.mainloop()"
             )
             process = subprocess.Popen([sys.executable, "-c", code, str(ready)])
@@ -172,6 +172,14 @@ class WindowCaptureTests(unittest.TestCase):
                 self.assertLess(width, 300)
                 self.assertGreaterEqual(height, 100)
                 self.assertLess(height, 200)
+                import tkinter
+                decoder = tkinter.Tk()
+                decoder.withdraw()
+                try:
+                    image = tkinter.PhotoImage(master=decoder, file=str(destination))
+                    self.assertEqual(image.get(width // 2, height // 2), (255, 0, 0))
+                finally:
+                    decoder.destroy()
             finally:
                 process.terminate()
                 process.wait(timeout=10)

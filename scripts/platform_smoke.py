@@ -64,35 +64,11 @@ def capture(destination, process_id=None):
         if not isinstance(process_id, int) or process_id <= 0:
             raise ValueError("Window capture requires a target process")
         progress = destination.with_suffix(".capture.log")
-        progress.write_text("capture: launching PowerShell 7\n", encoding="utf-8")
-        script = f"""$ErrorActionPreference='Stop';
-function Trace-Capture([string]$stage) {{
-    [System.IO.File]::AppendAllText('{str(progress).replace(chr(39), chr(39)*2)}', $stage + [Environment]::NewLine);
-    [Console]::WriteLine($stage);
-}}
-Trace-Capture 'capture: load drawing assembly'; Add-Type -AssemblyName System.Drawing;
-Trace-Capture 'capture: compile native bindings'; Add-Type @'
-using System; using System.Runtime.InteropServices;
-public class CaptureWindow {{
-[StructLayout(LayoutKind.Sequential)] public struct Rect {{ public int Left, Top, Right, Bottom; }}
-[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
-[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
-}}
-'@
-Trace-Capture 'capture: locate target window';
-$h=(Get-Process -Id {process_id}).MainWindowHandle;
-if ($h -eq [IntPtr]::Zero) {{ throw 'Target process has no visible window' }}
-$r=New-Object CaptureWindow+Rect;
-if (![CaptureWindow]::GetWindowRect($h,[ref]$r)) {{ throw 'Cannot read target window bounds' }}
-$b=New-Object System.Drawing.Bitmap ($r.Right-$r.Left),($r.Bottom-$r.Top);
-$g=[System.Drawing.Graphics]::FromImage($b); $dc=$g.GetHdc();
-Trace-Capture 'capture: render target window';
-try {{ if (![CaptureWindow]::PrintWindow($h,$dc,2)) {{ throw 'Target window capture failed' }} }}
-finally {{ $g.ReleaseHdc($dc); $g.Dispose() }}
-Trace-Capture 'capture: save target image';
-try {{ $b.Save('{str(destination).replace(chr(39), chr(39)*2)}') }} finally {{ $b.Dispose() }}"""
+        progress.write_text("capture: launching native Python Win32 capture\n", encoding="utf-8")
         try:
-            run("pwsh", "-NoProfile", "-Command", script, timeout=15)
+            with progress.open("ab") as log:
+                run(sys.executable, pathlib.Path(__file__).with_name("windows_capture.py"),
+                    process_id, destination, timeout=15, stdout=log, stderr=subprocess.STDOUT)
         except subprocess.TimeoutExpired:
             print(progress.read_text(encoding="utf-8-sig"), flush=True)
             raise
