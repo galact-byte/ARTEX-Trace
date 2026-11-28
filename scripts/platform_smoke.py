@@ -99,7 +99,23 @@ try {{ $b.Save('{str(destination).replace(chr(39), chr(39)*2)}') }} finally {{ $
     elif sys.platform == "darwin":
         run("screencapture", "-x", destination)
     else:
-        run("scrot", destination)
+        checker = os.environ["ARTEX_CAPTURE_CHECK"]
+        deadline = time.monotonic() + 15
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Linux client area remained blank within capture budget")
+            destination.unlink(missing_ok=True)
+            run("scrot", destination, timeout=remaining)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Linux client area remained blank within capture budget")
+            checked = subprocess.run([checker, str(destination)], timeout=remaining)
+            if checked.returncode == 0:
+                return
+            if checked.returncode != 2:
+                checked.check_returncode()
+            time.sleep(min(0.25, max(0, deadline - time.monotonic())))
 
 
 def close_window(process):
@@ -161,6 +177,7 @@ def desktop(receipt, evidence):
                 result["starts"].append({"attempt": attempt, "port": port, "backend_ready_seconds": round(time.monotonic() - started, 3)})
                 time.sleep(3)
                 capture(evidence / f"desktop-{attempt}.png", process_id=process.pid)
+                result["starts"][-1]["screenshot_seconds"] = round(time.monotonic() - started, 3)
                 close_window(process)
                 wait_until(lambda: port_free(port), seconds=10)
                 pg = data / "portable-postgres/pgdata/postmaster.pid"

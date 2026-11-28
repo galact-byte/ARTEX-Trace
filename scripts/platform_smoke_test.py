@@ -109,12 +109,31 @@ class LinuxCaptureReadinessTests(unittest.TestCase):
         ), mock.patch.object(
             subprocess, "run", return_value=subprocess.CompletedProcess([], 2)
         ), mock.patch.object(
-            smoke.time, "monotonic", side_effect=[0, 0, 16]
+            smoke.time, "monotonic", side_effect=[0, 0, 0, 0, 16]
         ), mock.patch.object(smoke.time, "sleep"), mock.patch.dict(
             smoke.os.environ, {"ARTEX_CAPTURE_CHECK": "/fixture/capture-check"}
         ):
             with self.assertRaisesRegex(TimeoutError, "blank"):
                 smoke.capture(pathlib.Path(temp) / "blank.png")
+
+    def test_blank_frame_can_be_followed_by_rendered_content_inside_same_budget(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(
+            smoke, "run"
+        ), mock.patch.object(
+            subprocess, "run", side_effect=[subprocess.CompletedProcess([], 2), subprocess.CompletedProcess([], 0)]
+        ), mock.patch.object(smoke.time, "monotonic", return_value=0), mock.patch.object(
+            smoke.time, "sleep"
+        ), mock.patch.dict(smoke.os.environ, {"ARTEX_CAPTURE_CHECK": "/fixture/capture-check"}):
+            smoke.capture(pathlib.Path(temp) / "ready.png")
+
+    def test_capture_decoder_failure_is_not_retried_as_a_blank_frame(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(
+            smoke, "run"
+        ), mock.patch.object(
+            subprocess, "run", return_value=subprocess.CompletedProcess([], 1)
+        ), mock.patch.dict(smoke.os.environ, {"ARTEX_CAPTURE_CHECK": "/fixture/capture-check"}):
+            with self.assertRaises(subprocess.CalledProcessError):
+                smoke.capture(pathlib.Path(temp) / "corrupt.png")
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows window capture")
