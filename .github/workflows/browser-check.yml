@@ -1,0 +1,39 @@
+name: Browser harvesting regression
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser-check:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.12.0"
+          cache: npm
+          cache-dependency-path: skills/api-recon/scripts/package-lock.json
+      - name: Inspect installed browser executables
+        run: |
+          node --version
+          for browser in chromium google-chrome google-chrome-stable; do
+            if command -v "$browser"; then
+              readlink -f "$(command -v "$browser")"
+              timeout 10 "$browser" --version || true
+            fi
+          done
+      - name: Restore locked harvesting dependency
+        run: npm --prefix skills/api-recon/scripts ci --ignore-scripts --no-audit --no-fund
+      - name: Exercise existing harvesting regression with browser diagnostics
+        env:
+          DEBUG: puppeteer:*
+        run: node --test skills/api-recon/scripts/runtime_harvest.test.mjs
