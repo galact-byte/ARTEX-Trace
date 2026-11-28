@@ -91,6 +91,9 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 		{`DELETE FROM task_relations WHERE task_id=$1 OR source_task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_asset_links WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_llm_profiles WHERE task_id=$1`, []any{taskID}},
+		{`DELETE FROM task_token_reservations WHERE task_id=$1`, []any{taskID}},
+		{`DELETE FROM task_timing_spans WHERE task_id=$1`, []any{taskID}},
+		{`DELETE FROM task_token_budgets WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_scope WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_constraints WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM activity WHERE exploration_id=$1`, []any{expID}},
@@ -286,7 +289,7 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	} else if err := insertArchiveRows(tx, "llm_records", remappedTables["llm_records"]); err != nil {
 		return nil, fmt.Errorf("restore llm_records: %w", err)
 	}
-	for _, table := range []string{"llm_usage", "skill_usage", "tool_usage"} {
+	for _, table := range []string{"llm_usage", "skill_usage", "tool_usage", "task_timing_spans", "task_token_budgets", "task_token_reservations"} {
 		if err := insertArchiveRows(tx, table, remappedTables[table]); err != nil {
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
@@ -387,8 +390,9 @@ func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 	allowed := map[string]bool{
 		"exploration_nodes": true, "exploration_edges": true, "exploration_anchors": true,
 		"task_constraints": true, "activity": true, "task_asset_links": true, "findings": true,
-		"llm_records": true, "llm_usage": true, "skill_usage": true, "tool_usage": true,
+		"llm_records": true, "llm_usage": true, "skill_usage": true, "tool_usage": true, "task_timing_spans": true,
 		"side_question_sessions": true, "side_question_requests": true,
+		"task_token_budgets": true, "task_token_reservations": true,
 	}
 	if !allowed[table] {
 		return fmt.Errorf("archive restore table %q is not allowed", table)

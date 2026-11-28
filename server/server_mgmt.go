@@ -25,6 +25,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/fileops"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
 )
@@ -763,7 +764,7 @@ func (s *Server) pgListTools(w http.ResponseWriter, r *http.Request) {
 			tool.Calls = counts[tool.Key]
 		}
 	}
-	writeJSON(w, 200, map[string]any{"tools": ts})
+	writeJSON(w, 200, map[string]any{"tools": catalogCapabilities(ts), "runtimes": runtimeDeclarations()})
 }
 
 // pgUpdateTool saves the page-editable fields of a built-in tool: description,
@@ -1434,7 +1435,7 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 	if overwrite {
 		_ = os.RemoveAll(skillPath)
 	}
-	if err := os.Rename(tmp, skillPath); err != nil {
+	if err := fileops.Rename(tmp, skillPath); err != nil {
 		writeErr(w, 500, "安装失败："+err.Error())
 		return
 	}
@@ -1536,7 +1537,7 @@ func skillRelPath(file string) (string, string) {
 	if clean == "." || filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
 		return "", "invalid path"
 	}
-	return clean, ""
+	return filepath.ToSlash(clean), ""
 }
 
 // walkSkillFiles returns all files under root (relative to root), sorted,
@@ -1554,6 +1555,7 @@ func walkSkillFiles(root string) ([]string, error) {
 		if relErr != nil || rel == "." {
 			return nil
 		}
+		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
 			entries = append(entries, rel+"/")
 		} else {

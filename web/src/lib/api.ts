@@ -3,6 +3,7 @@
 // a few fields the backend serializes differently (e.g. created_at as a unix int)
 // are passed through and formatted at the call site.
 
+import { auth } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
@@ -91,9 +92,12 @@ import type {
   TaskNode,
   TaskScopeRow,
   TaskTemplate,
+  TaskTimingStats,
+  TaskTokenBudget,
   TokenTotal,
   TokenUsage,
   Tool,
+  ToolRuntime,
   ToolStat,
   TrafficDetail,
   TrafficEvidenceRef,
@@ -107,8 +111,7 @@ import type {
 } from "@/lib/types";
 
 function getToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem("artex_token");
+  return auth.getToken();
 }
 
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
@@ -123,9 +126,11 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
   if (r.status === 401) {
+    if (auth.isDesktop()) {
+      throw new Error("本地会话已失效，请关闭并重新打开客户端");
+    }
     if (typeof window !== "undefined") {
-      localStorage.removeItem("artex_token");
-      document.cookie = "artex_token=; path=/; max-age=0";
+      auth.clearToken();
       window.location.href = "/login";
     }
     throw new Error("未授权");
@@ -233,6 +238,19 @@ function interceptPageQuery(page: number, size: number, filter: InterceptApprova
 }
 
 export const api = {
+  taskTiming: (id: string, signal?: AbortSignal) =>
+    http<TaskTimingStats>(`/tasks/${encodeURIComponent(id)}/timing`, { signal }),
+  taskTokenBudget: (id: string) => http<TaskTokenBudget>(`/tasks/${encodeURIComponent(id)}/budget`),
+  updateTaskTokenBudget: (id: string, limit: number) =>
+    http<TaskTokenBudget>(`/tasks/${encodeURIComponent(id)}/budget`, {
+      method: "PUT",
+      body: JSON.stringify({ limit }),
+    }),
+  reconcileTaskTokenBudget: (id: string) =>
+    http<TaskTokenBudget>(`/tasks/${encodeURIComponent(id)}/budget/reconcile`, {
+      method: "POST",
+      body: JSON.stringify({ acknowledge: true }),
+    }),
   // 后端应用版本号（release 时由 ldflags 注入，默认 "dev"）。
   health: () => get<{ ok: boolean; service: string; version: string }>("/health"),
 
@@ -802,6 +820,34 @@ export const api = {
         (opts.sort ? `&sort=${encodeURIComponent(opts.sort)}` : "") +
         (opts.order ? `&order=${encodeURIComponent(opts.order)}` : ""),
     ),
+  trafficImport: async (file: File) => {
+    const token = auth.getToken();
+    const response = await fetch("/api/traffic/import", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-ndjson",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: file,
+    });
+    if (response.status === 401) {
+      auth.clearToken();
+      window.location.href = "/login";
+      throw new Error("登录已失效");
+    }
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(body?.error || `导入失败（HTTP ${response.status}）`);
+    }
+    return response.json() as Promise<{
+      source_sha256: string;
+      records: number;
+      imported: number;
+      existing: number;
+      incomplete: number;
+      traffic_ids: string[];
+    }>;
+  },
   trafficExchange: (id: string) => get<TrafficDetail>(`/traffic/exchange?id=${encodeURIComponent(id)}`),
   trafficHosts: () => get<{ hosts: TrafficHost[] }>(`/traffic/hosts`),
   trafficDeleteHost: (host: string) => del<{ deleted: number }>(`/traffic?host=${encodeURIComponent(host)}`),
@@ -825,8 +871,7 @@ export const api = {
   // 渠道是多实例资源（同一类型可配多个机器人、各有过滤规则），因此独立成组，
   // 不塞进扁平的 settings 键值里。
   notifyMeta: () => get<NotificationMeta>(`/notify/meta`),
-  notifyChannels: () =>
-    get<{ channels: NotificationChannel[] }>(`/notify/channels`).then((r) => arr(r.channels)),
+  notifyChannels: () => get<{ channels: NotificationChannel[] }>(`/notify/channels`).then((r) => arr(r.channels)),
   notifyCreateChannel: (payload: {
     name: string;
     kind: string;
@@ -1085,6 +1130,10 @@ export const api = {
 
   // ---- tools (内置工具目录) ----
   tools: () => get<{ tools: Tool[] }>("/tools").then((r) => arr(r.tools)),
+  toolRuntimes: (signal?: AbortSignal) =>
+    http<{ runtimes?: ToolRuntime[] }>("/tools", { signal }).then((r) => arr(r.runtimes)),
+  checkRuntime: (runtime: string, signal?: AbortSignal) =>
+    http<ToolRuntime>("/tools/runtime-check", { method: "POST", body: JSON.stringify({ runtime }), signal }),
   saveTool: (key: string, patch: Pick<Tool, "description" | "schema" | "agents" | "enabled">) =>
     put<{ ok: boolean }>(`/tools/${key}`, patch),
   resetTool: (key: string) => post<{ ok: boolean }>(`/tools/${key}/reset`, {}),

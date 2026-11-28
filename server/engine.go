@@ -14,6 +14,8 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/tasktiming"
+	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -80,7 +82,7 @@ var errWorkControlConflict = errors.New("work control conflict")
 // In particular, a quota error after partial streaming advances the task cursor
 // for the next LLM call but must not replay this whole intent on the backup.
 func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
-	return reason == harness.ReasonModelError && !isTaskLLMRuntimeError(err)
+	return reason == harness.ReasonModelError && !isTaskLLMRuntimeError(err) && !errors.Is(err, db.ErrBudgetExceeded)
 }
 
 // Engine drives the event-driven exploration loop with real LLM agents
@@ -135,6 +137,7 @@ type Engine struct {
 	steerBox map[int64][]string
 
 	plannerRound sync.Map // taskID -> int, planner round counter (for UI round separators)
+	closing      atomic.Bool
 
 	// 任务级超时(见 docs/任务级超时与收尾设计.md):
 	settling     sync.Map // taskID -> bool, 任务已进入收尾时序(停止派/领新意图)
@@ -215,6 +218,9 @@ func (e *Engine) AbortDelete(taskID string, keepPaused bool) {
 }
 
 func (e *Engine) IsDeleting(taskID string) bool {
+	if e.closing.Load() {
+		return true
+	}
 	_, ok := e.deleting.Load(taskID)
 	return ok
 }
@@ -322,6 +328,13 @@ func (e *Engine) Resume(t *Task) {
 // execContextFor returns a live per-task context derived from parent, recreating
 // it if a prior pause cancelled it.
 func (e *Engine) execContextFor(parent context.Context, taskID string) context.Context {
+	parent = llmrec.WithTaskID(parent, taskID)
+	if e.m != nil {
+		parent = tasktiming.WithTask(parent, e.m.pg, taskID)
+	}
+	if parent.Err() != nil {
+		return parent
+	}
 	e.execMu.Lock()
 	defer e.execMu.Unlock()
 	if e.IsPaused(taskID) {
@@ -809,13 +822,19 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	runRound := func(src string) {
 		// debounce: coalesce a burst of changes into one planning round
 		timer := time.NewTimer(e.debounce)
+		defer timer.Stop()
 	drain:
 		for {
 			select {
+			case <-ctx.Done():
+				return
 			case <-t.notify:
 			case <-timer.C:
 				break drain
 			}
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		planner, _ := e.snapshotFor(t)
 		if planner == nil {
@@ -867,6 +886,8 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if ectx.Err() != nil || e.IsDeleting(t.ID) {
 			return
 		}
+		endRun := tasktiming.Start(ectx, "run")
+		defer func() { endRun(ectx.Err()) }()
 		log.Printf("[planner] task %s 规划中…(%s 触发)", t.ID, src)
 		// round marker: each Plan() is one planner round; emit a boundary so the
 		// UI can separate rounds in the transcript (kind='round').
@@ -877,7 +898,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		triggers := t.drainTriggers()
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		e.BeginLLMCall(t.ID)
-		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, emit)
+		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, emit, t.workReady.signal)
 		e.EndLLMCall(t.ID)
 		switch {
 		case err != nil && ectx.Err() == nil:
@@ -914,20 +935,36 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 }
 
 func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
+	var idleCtx context.Context
+	var endIdle func(error)
+	finishIdle := func(cause error) {
+		if endIdle != nil {
+			endIdle(cause)
+			endIdle, idleCtx = nil, nil
+			e.decInflight(t.ID)
+		}
+	}
+	defer func() { finishIdle(ctx.Err()) }()
 	for {
+		if idleCtx != nil && idleCtx.Err() != nil {
+			finishIdle(idleCtx.Err())
+		}
 		select {
 		case <-ctx.Done():
 			return
 		default:
 		}
+		wake := t.workReady.snapshot()
 		_, worker := e.snapshotFor(t)
 		if worker == nil {
+			finishIdle(nil)
 			if sleepCtx(ctx, 1500*time.Millisecond) {
 				return
 			}
 			continue
 		}
 		if e.IsPaused(t.ID) {
+			finishIdle(context.Canceled)
 			if sleepCtx(ctx, 1000*time.Millisecond) {
 				return
 			}
@@ -937,12 +974,14 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 			return
 		}
 		if e.isSettling(t.ID) {
+			finishIdle(nil)
 			if sleepCtx(ctx, 1000*time.Millisecond) {
 				return
 			}
 			continue // 任务超时收尾中:不再领新意图(在跑的自行收尾,协调器等其 drain)
 		}
 		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
+			finishIdle(nil)
 			if sleepCtx(ctx, 1000*time.Millisecond) {
 				return
 			}
@@ -951,28 +990,33 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
-		claimed := e.runWorkerStep(ctx, t, name, worker)
-		e.decInflight(t.ID)
-		if !claimed && sleepCtx(ctx, 800*time.Millisecond) {
-			return
+		intent := e.claimNext(t, name)
+		if intent != nil {
+			finishIdle(nil)
+			log.Printf("[worker %s] task %s 领取意图 #%d", name, t.ID, intent.ID)
+			e.runIntent(ctx, t, name, worker, intent, "", "")
+			e.decInflight(t.ID)
+			continue
 		}
+		if endIdle == nil {
+			idleCtx = e.execContextFor(ctx, t.ID)
+			if idleCtx.Err() != nil {
+				idleCtx = nil
+				e.decInflight(t.ID)
+				continue
+			}
+			// Hold admission until the interval is closed, so deletion and archive
+			// cannot pass their drain barrier ahead of this final database write.
+			endIdle = tasktiming.Start(idleCtx, "scheduler")
+		} else {
+			e.decInflight(t.ID)
+		}
+		waitForWork(idleCtx, wake, 800*time.Millisecond)
 	}
-}
-
-// runWorkerStep claims one intent from the frontier and fully settles it via
-// runIntent. Returns false when nothing was claimable. The pool worker loop is its
-// only caller.
-func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker *agent.Worker) bool {
-	intent := e.claimNext(t, name)
-	if intent == nil {
-		return false
-	}
-	log.Printf("[worker %s] task %s 领取意图 #%d", name, t.ID, intent.ID)
-	return e.runIntent(ctx, t, name, worker, intent, "", "")
 }
 
 // runIntent executes and fully settles one already-claimed (state=running) intent.
-// Both the pool worker loop (via runWorkerStep) and the human-message handler (via
+// Both the pool worker loop and the human-message handler (via
 // runDetachedIntent, a dedicated goroutine outside the worker pool) call it, so the
 // execute/retry/state-write logic lives in exactly one place. A non-empty message
 // is injected as this turn's input through ExecuteWithMessage; requestID keys the
@@ -991,6 +1035,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 		return true
 	}
+	endRun := tasktiming.Start(ectx, "run")
+	defer func() { endRun(ectx.Err()) }()
 	// per-work child context so the planner's kill_work can stop just this work.
 	workCtx, workCancel := context.WithCancelCause(ectx)
 	e.registerWork(intent.ID, workCancel)
@@ -1033,7 +1079,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		workCtx.Err() == nil && ectx.Err() == nil && !e.IsPaused(t.ID) && !e.isSettling(t.ID); attempt++ {
 		log.Printf("[worker %s] task %s 意图 #%d model_error 收场，%v 后重试 (%d/%d)",
 			name, t.ID, intent.ID, retryBackoff, attempt, maxRetries)
-		if sleepCtx(workCtx, retryBackoff) {
+		if timedBackoff(workCtx, retryBackoff) {
 			break // 退避期间被取消（终止/暂停）→ 交给下方分支处理
 		}
 		e.BeginLLMCall(t.ID)

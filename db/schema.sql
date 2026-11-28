@@ -1384,3 +1384,30 @@ CREATE INDEX IF NOT EXISTS idx_notification_deliveries_batch
     ON notification_deliveries(batch_id) WHERE batch_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_notification_deliveries_channel
     ON notification_deliveries(channel_id, id DESC);
+
+-- A token stop-loss, not a provider billing guarantee. Unknown in-flight usage
+-- survives restarts as a hold rather than silently resetting the task allowance.
+CREATE TABLE IF NOT EXISTS task_token_budgets (
+    task_id BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    token_limit BIGINT NOT NULL DEFAULT 0 CHECK(token_limit BETWEEN 0 AND 9007199254740991)
+);
+CREATE TABLE IF NOT EXISTS task_token_reservations (
+    id TEXT PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    owner TEXT NOT NULL,
+    tokens BIGINT NOT NULL CHECK(tokens >= 0),
+    uncertain BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_token_reservations_task ON task_token_reservations(task_id);
+
+CREATE TABLE IF NOT EXISTS task_timing_spans (
+    id BIGSERIAL PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('run','model','tool','backoff','scheduler')),
+    started_at TIMESTAMPTZ NOT NULL,
+    ended_at TIMESTAMPTZ,
+    outcome TEXT NOT NULL DEFAULT '',
+    CHECK(ended_at IS NULL OR ended_at >= started_at)
+);
+CREATE INDEX IF NOT EXISTS idx_task_timing_spans_task ON task_timing_spans(task_id, started_at);

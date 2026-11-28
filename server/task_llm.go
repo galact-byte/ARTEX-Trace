@@ -103,8 +103,8 @@ type taskLLMStreamHooks struct {
 
 // current resolves the provider this role runs on, by precedence:
 // Agent 绑定 → 任务 LLM 配置链 → 全局/环境配置。
-// 绑定优先于任务链：某个角色被显式指定了模型，就一直跑在那个模型上；绑定不存在或
-// 构建失败时才降级到任务链，任务链为空时再降级到全局配置。
+// 绑定优先于任务链；绑定无效时默认报错，不借用其他模型。仅显式开启绑定兜底
+// 时保留降级行为；没有绑定时按任务链、全局配置解析。
 // 返回的 profile id 只有走任务链时才非零 —— streamTaskLLM 以此判断额度错误是否
 // 应该推进任务的故障转移状态（绑定/全局路径不改任务链状态，沿用既有语义）。
 func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
@@ -122,7 +122,9 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 	r.s.syncTaskLLMState(pt)
 	t, _ := r.s.m.Task(r.taskID)
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
-	if prov, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
+	if prov, cfg, ok, err := r.s.agentBindingProvider(r.agentKey); err != nil {
+		return sel, err
+	} else if ok {
 		sel.provider, sel.retry = prov, cfg.Retry
 		return sel, nil
 	}
@@ -160,7 +162,9 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 	if err != nil || pt == nil {
 		return agent.Config{}, false
 	}
-	if _, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
+	if _, cfg, ok, err := r.s.agentBindingProvider(r.agentKey); err != nil {
+		return agent.Config{}, false
+	} else if ok {
 		return cfg, true
 	}
 	if len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID != nil {
@@ -221,7 +225,16 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 
 func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	ctx = llmrec.WithTaskID(ctx, r.taskID)
-	return streamTaskLLM(ctx, r.taskID, req, r.streamHooks())
+	return func(yield func(llm.StreamEvent, error) bool) {
+		for event, err := range streamTaskLLM(ctx, r.taskID, req, r.streamHooks()) {
+			if err != nil {
+				r.s.handleBudgetStop(r.taskID, err)
+			}
+			if !yield(event, err) {
+				return
+			}
+		}
+	}
 }
 
 // Complete is the non-streaming counterpart of Stream. A non-streaming call is
@@ -231,7 +244,9 @@ func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) 
 // streaming path needs is unnecessary here).
 func (r *taskLLMRuntime) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	ctx = llmrec.WithTaskID(ctx, r.taskID)
-	return completeTaskLLM(ctx, r.taskID, req, r.streamHooks())
+	msg, stop, usage, err := completeTaskLLM(ctx, r.taskID, req, r.streamHooks())
+	r.s.handleBudgetStop(r.taskID, err)
+	return msg, stop, usage, err
 }
 
 func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest, hooks taskLLMStreamHooks) (llm.Message, string, llm.Usage, error) {
@@ -256,7 +271,7 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 				backoff := backoffOf(attempt)
 				log.Printf("[task-llm] task %s 非流式调用失败,%v 后同 provider 重试 (%d/%d): %v",
 					taskID, backoff, attempt+1, retries, callErr)
-				if sleepCtx(ctx, backoff) {
+				if timedBackoff(ctx, backoff) {
 					break // 退避期间 ctx 取消 → 停止重试
 				}
 				continue
@@ -330,7 +345,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 					backoff := backoffOf(attempt)
 					log.Printf("[task-llm] task %s 提交前流失败,%v 后同 provider 重试 (%d/%d): %v",
 						taskID, backoff, attempt+1, retries, streamErr)
-					if sleepCtx(ctx, backoff) {
+					if timedBackoff(ctx, backoff) {
 						break // 退避期间 ctx 取消 → 停止重试
 					}
 					continue
@@ -429,7 +444,7 @@ func sameProviderRetryPolicy(r agent.RetryConfig) (retries int, backoff func(int
 //   - 上下文过长:相同请求重放也没用,交给 harness 的 reactive 压缩兜底
 //   - 4xx 确定性拒绝(400/401/403/404/422):到哪个 provider 都一样会失败
 func isRetryableStreamError(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, db.ErrBudgetExceeded) {
 		return false
 	}
 	if isQuotaExhaustedError(err) {
@@ -454,7 +469,9 @@ func isRetryableStreamError(err error) bool {
 // CompactionWindow mirrors current()'s precedence so the context window always
 // matches the provider the role will actually stream on.
 func (r *taskLLMRuntime) CompactionWindow() int {
-	if _, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
+	if _, cfg, ok, err := r.s.agentBindingProvider(r.agentKey); err != nil {
+		return (agent.Config{}).CompactionWindow()
+	} else if ok {
 		return cfg.CompactionWindow()
 	}
 	taskNum, err := parseTaskID(r.taskID)
@@ -486,21 +503,29 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 	return minimum
 }
 
-// agentBindingProvider resolves the profile a role is explicitly bound to
-// (agents.llm_profile_id) — the highest-precedence level for task agents. ok=false
-// when the role has no binding or the bound profile no longer builds, so callers
-// fall through to the task chain. A bound profile stays exclusive unless
-// llm_pool_bind_fallback is on, which is what poolForBinding encodes.
-func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Config, bool) {
-	id := s.effectiveProfileForAgent(agentKey, nil)
-	if id == nil {
-		return nil, agent.Config{}, false
+// agentBindingProvider distinguishes an absent binding from an unusable one.
+// The latter must not silently spend against another model unless binding
+// fallback was explicitly enabled. Database failures never permit fallback.
+func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Config, bool, error) {
+	if s.m == nil || s.m.pg == nil || agentKey == "" {
+		return nil, agent.Config{}, false, nil
 	}
-	prov, cfg, ok := s.providerForProfile(*id)
+	a, err := s.m.pg.GetAgentByKey(agentKey)
+	if err != nil {
+		return nil, agent.Config{}, false, fmt.Errorf("load agent %q binding: %w", agentKey, err)
+	}
+	if a == nil || a.LLMProfileID == nil {
+		return nil, agent.Config{}, false, nil
+	}
+	id := *a.LLMProfileID
+	prov, cfg, ok := s.providerForProfile(id)
 	if !ok {
-		return nil, agent.Config{}, false
+		if s.m.LLMPoolEnabled() && s.m.LLMPoolBindFallback() {
+			return nil, agent.Config{}, false, nil
+		}
+		return nil, agent.Config{}, false, fmt.Errorf("agent %q bound LLM profile #%d is missing or invalid", agentKey, id)
 	}
-	return s.poolForBinding(*id, prov, cfg), cfg, true
+	return s.poolForBinding(id, prov, cfg), cfg, true, nil
 }
 
 // globalProvider returns the process-wide provider (persisted active profile or
@@ -533,7 +558,9 @@ func (s *Server) taskRuntimeAvailable(t *Task, agentKeys ...string) bool {
 		_, _, unboundReady = s.globalProvider()
 	}
 	for _, key := range agentKeys {
-		if _, _, ok := s.agentBindingProvider(key); ok {
+		if _, _, ok, err := s.agentBindingProvider(key); err != nil {
+			return false
+		} else if ok {
 			continue
 		}
 		if !unboundReady {

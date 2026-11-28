@@ -2,12 +2,14 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/tasktiming"
 	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
@@ -47,6 +49,12 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 		}
 	}
 	toolNames := map[string]string{} // tool_use id -> name, to label results
+	toolTiming := map[string]func(error){}
+	defer func() {
+		for _, finish := range toolTiming {
+			finish(context.Canceled)
+		}
+	}()
 
 	var tbuf strings.Builder
 	var tkind string
@@ -95,6 +103,9 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			}
 			flush()
 			toolNames[ev.ToolUse.ID] = ev.ToolUse.Name
+			if _, exists := toolTiming[ev.ToolUse.ID]; !exists {
+				toolTiming[ev.ToolUse.ID] = tasktiming.Start(ctx, "tool")
+			}
 			in := string(ev.ToolUse.Input)
 			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
@@ -106,6 +117,16 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			}
 			flush()
 			out := blocksText(ev.ToolResult.Content)
+			if finish := toolTiming[ev.ToolResult.ToolUseID]; finish != nil {
+				var cause error
+				if ctx.Err() != nil {
+					cause = ctx.Err()
+				} else if ev.ToolResult.IsError {
+					cause = errors.New("tool failed")
+				}
+				finish(cause)
+				delete(toolTiming, ev.ToolResult.ToolUseID)
+			}
 			lastTool.done(ev.ToolResult.ToolUseID)
 			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
 			rec(db.Activity{Kind: "tool_result", Tool: toolNames[ev.ToolResult.ToolUseID], ToolUseID: ev.ToolResult.ToolUseID,

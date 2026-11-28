@@ -4,6 +4,23 @@
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 
+export interface TaskTimingStats {
+  scope: "recorded_intervals_only";
+  active_ms: number;
+  observed_ms: number;
+  unattributed_ms: number;
+  unfinished: number;
+  by_kind_ms: Partial<Record<string, number>>;
+  cumulative_ms: Partial<Record<string, number>>;
+}
+
+export interface TaskTokenBudget {
+  limit: number;
+  spent: number;
+  reserved: number;
+  uncertain: number;
+}
+
 export interface Task {
   id: string;
   name?: string; // 可选任务名称;空/缺省=未命名,展示时回退到描述
@@ -19,6 +36,8 @@ export interface Task {
   completed_at?: string; // RFC3339 finish time (done/failed); "" if unfinished
   completed_unix?: number; // completed_at as unix seconds (0/undef if unfinished)
   last_activity_unix?: number; // unix seconds of the last activity (0/undef if none)
+  last_progress?: Activity;
+  llm_configured?: boolean;
   paused?: boolean;
   queued?: boolean;
   active?: boolean;
@@ -489,6 +508,11 @@ export interface FindingAsset {
 }
 
 export interface Finding {
+  verification?: {
+    tier: "clue" | "pending" | "verified";
+    retest_id?: number;
+    verdict?: "reproduced" | "fixed" | "inconclusive" | "";
+  };
   traffic_count?: number;
   evidence_version?: number;
   report_evidence_version?: number;
@@ -896,9 +920,19 @@ export interface TrafficResp {
 }
 
 // Full raw request/response of one exchange (lazy-loaded on row select).
+export interface CaptureSource {
+  sha256: string;
+  record: number;
+  captured_at_ms: number;
+  request_sha256: string;
+  response_sha256: string;
+  imported_at: string;
+}
+
 export interface TrafficDetail {
   req: string;
   resp: string;
+  capture_source?: CaptureSource;
 }
 
 // One distinct recorded host with its exchange count (target picker).
@@ -1224,6 +1258,27 @@ export interface MissingSkill {
 // key + handler live in Go; only these fields are page-editable. system tools lock
 // the key and the parameter *structure* (name/type/required) — the per-param
 // description/default and the agent binding are what move.
+export interface ToolRuntime {
+  name?: string;
+  origin: "native" | "external" | "remote";
+  status:
+    | "unverified"
+    | "provided"
+    | "disabled"
+    | "verified"
+    | "missing"
+    | "unusable"
+    | "timeout"
+    | "cancelled"
+    | "checking"
+    | "error";
+  reason: string;
+  path?: string;
+  output?: string;
+  checked_at?: string;
+  scope?: string;
+}
+
 export interface Tool {
   key: string;
   system: boolean;
@@ -1237,6 +1292,7 @@ export interface Tool {
   exec?: Record<string, any>; // 自定义工具执行规格(kind!=builtin)
   deferred?: boolean; // schema 延迟(SearchExtraTools/ExecuteExtraTool)
   calls?: number; // persistent runtime invocation count (older APIs may omit it)
+  runtime?: ToolRuntime;
 }
 
 // ---- Stats ----
@@ -1246,7 +1302,7 @@ export interface Stats {
   llm_configured: boolean;
   roe_enabled: boolean;
   findings_confirmed: number;
-  active_task?: Partial<Task>;
+  active_task?: Partial<Omit<Task, "last_activity">> & { last_activity?: number };
 }
 
 // ---- Intercept Rules ----

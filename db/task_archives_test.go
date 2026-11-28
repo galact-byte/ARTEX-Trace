@@ -200,6 +200,16 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if _, err := d.AddFinding(task.ID, nodeID, vulnclass, "archive finding", SeverityCritical, "summary", "evidence", "worker", []int64{assetID}); err != nil {
 		t.Fatal(err)
 	}
+	if err := d.SetTokenBudget(task.ID, 100000); err != nil {
+		t.Fatal(err)
+	}
+	hold, err := d.ReserveTokens(t.Context(), task.ID, "archive-fixture", 5, 15)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.FinishTokenReservation(hold.ID, true); err != nil {
+		t.Fatal(err)
+	}
 	archive, err := d.QueueTaskArchive(task.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -219,6 +229,9 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if rawRowCount(snapshot.Tables["llm_records"]) != 0 {
 		t.Fatal("streamed LLM records were also retained in manifest memory")
 	}
+	if snapshot.DataCounts["task_token_budgets"] != 1 || snapshot.DataCounts["task_token_reservations"] != 1 {
+		t.Fatalf("budget omitted from archive: %v", snapshot.DataCounts)
+	}
 	if snapshot.DataCounts["assets"] != 1 || snapshot.DataCounts["exploration_nodes"] < 2 {
 		t.Fatalf("unexpected snapshot counts: %#v", snapshot.DataCounts)
 	}
@@ -237,6 +250,13 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	}
 	if err := d.QueryRow(`SELECT count(*) FROM llm_usage WHERE task_id=$1`, fmt.Sprint(task.ID)).Scan(&usage); err != nil {
 		t.Fatal(err)
+	}
+	budgetAfterArchive, err := d.TokenBudget(task.ID, "archive-fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if budgetAfterArchive.Limit != 0 || budgetAfterArchive.Reserved != 0 {
+		t.Fatalf("hot budget data not compacted: %+v", budgetAfterArchive)
 	}
 	if nodes != 0 || assets != 0 || usage != 0 {
 		t.Fatalf("hot compaction left nodes=%d assets=%d usage=%d", nodes, assets, usage)
@@ -268,6 +288,13 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	)
 	if err != nil {
 		t.Fatal(err)
+	}
+	budgetAfterRestore, err := d.TokenBudget(task.ID, "archive-fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if budgetAfterRestore.Limit != 100000 || budgetAfterRestore.Reserved != 20 || budgetAfterRestore.Uncertain != 20 {
+		t.Fatalf("budget changed on restore: %+v", budgetAfterRestore)
 	}
 	warningFound := false
 	for _, warning := range warnings {

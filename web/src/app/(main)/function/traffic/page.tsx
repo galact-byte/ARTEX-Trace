@@ -17,8 +17,10 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { CaptureSourceDetails } from "@/components/capture-source-details";
 import { HttpCodeBlock } from "@/components/http-code-block";
 import { LinkTrafficDialog } from "@/components/link-traffic-dialog";
+import { TrafficImportButton } from "@/components/traffic-import-button";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -342,7 +344,7 @@ export default function TrafficPage() {
       <div className="flex items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">流量</h1>
-          <p className="text-muted-foreground text-sm">全局录制代理 · 所有 HTTP 往来</p>
+          <p className="text-muted-foreground text-sm">录制与外部导入 · HTTP 请求和响应</p>
         </div>
         <div className="flex items-center gap-4 text-sm">
           <span
@@ -365,6 +367,12 @@ export default function TrafficPage() {
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2">
+        <TrafficImportButton
+          onImported={() => {
+            setPage(0);
+            setReloadTick((value) => value + 1);
+          }}
+        />
         <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
           <PopoverTrigger asChild>
             <Button variant="outline" size="sm" className="h-8">
@@ -741,6 +749,7 @@ export default function TrafficPage() {
                 <SheetTitle className="break-all font-mono">{selected.host}</SheetTitle>
                 <SheetDescription className="break-all font-mono">{selected.url}</SheetDescription>
               </SheetHeader>
+              <CaptureSourceDetails source={detail?.capture_source} />
               <Tabs defaultValue="request" className="min-h-0 flex-1 gap-0">
                 <TabsList className="mx-5 mt-4 grid w-auto grid-cols-2">
                   <TabsTrigger value="request">请求 Request</TabsTrigger>

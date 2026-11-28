@@ -54,7 +54,17 @@ Thumbs.db
 # 调度器运行/模拟产生的事件日志（测试产物，不提交）
 *-events.csv
 
+# local agent configuration and private change records
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+.omc/
+/CHANGES.md
+
 # bench 基准测试相关（本地产物，不提交）
 /bench/
 /Dockerfile.bench
 /Dockerfile.bench.v2
+
+# API reconnaissance dependencies are restored from the lockfile
+/skills/api-recon/scripts/node_modules/

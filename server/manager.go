@@ -19,6 +19,7 @@ import (
 	"github.com/Autumn-27/artex/enrich"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/fileops"
 	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -63,6 +64,7 @@ type Task struct {
 	Store                *pgdb.ExplorationStore `json:"-"`
 	Guard                *guard.Guard           `json:"-"`
 	notify               chan struct{}
+	workReady            workNotifier
 	lifecycleMu          sync.RWMutex
 	llmMu                sync.RWMutex
 
@@ -245,6 +247,10 @@ type Manager struct {
 	// capture is on it becomes the MITM's upstream; when capture is off it is
 	// injected into agent bash env / WebFetch directly. See ProxyAddr.
 	globalProxy string
+
+	closeOnce   sync.Once
+	closeErr    error
+	beforeClose []func()
 }
 
 // Settings keys the UI toggles at runtime.
@@ -342,6 +348,19 @@ func (m *Manager) Enrich() *enrich.Engine { return m.enrich }
 // NewManager connects to PostgreSQL and, if proxyAddr is non-empty, starts the
 // traffic-recording proxy. PostgreSQL is required (it is the single data source).
 func NewManager(dir, proxyAddr string) (*Manager, error) {
+	dsn, source, err := pgdb.DSN()
+	if err != nil {
+		return nil, err
+	}
+	log.Printf("[pg] 数据库配置来源: %s", source)
+	return NewManagerDatabase(dir, proxyAddr, dsn)
+}
+
+// NewManagerDatabase uses an explicit connection owned by the desktop lifecycle.
+func NewManagerDatabase(dir, proxyAddr, dsn string) (*Manager, error) {
+	if strings.TrimSpace(dsn) == "" {
+		return nil, errors.New("数据库连接配置不能为空")
+	}
 	// Resolve the data dir to an ABSOLUTE path up front. Every data path derives
 	// from it — notably the MITM CA cert, whose path is injected into worker shells
 	// (SSL_CERT_FILE/CURL_CA_BUNDLE) and read by WebFetch. A relative path (the
@@ -354,11 +373,6 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	dsn, source, err := pgdb.DSN()
-	if err != nil {
-		return nil, err
-	}
-	log.Printf("[pg] 数据库配置来源: %s", source)
 	pg, err := pgdb.Open(dsn)
 	if err != nil {
 		return nil, err
@@ -730,7 +744,7 @@ func (m *Manager) HostTools() []actool.CoreTool {
 	if m.traffic == nil || !m.TrafficEnabled() {
 		return nil
 	}
-	return m.traffic.Tools()
+	return append(m.traffic.Tools(), agent.ClientTrafficEvidenceTool(m.traffic), agent.ClientCaptureImportTool(m.traffic))
 }
 
 func (m *Manager) Assets() *pgdb.AssetStore  { return m.assets }
@@ -800,13 +814,29 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 	return nil
 }
 
-func (m *Manager) Close() error {
+func (m *Manager) beforeDatabaseClose(fn func()) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.traffic != nil {
-		m.traffic.Close()
-	}
-	return m.pg.Close()
+	m.beforeClose = append(m.beforeClose, fn)
+}
+
+func (m *Manager) Close() error {
+	m.closeOnce.Do(func() {
+		m.mu.Lock()
+		hooks := append([]func(){}, m.beforeClose...)
+		m.mu.Unlock()
+		for _, closeServer := range hooks {
+			closeServer()
+		}
+		if m.enrich != nil {
+			m.enrich.Close()
+		}
+		if m.traffic != nil {
+			_ = m.traffic.Close()
+		}
+		m.closeErr = m.pg.Close()
+	})
+	return m.closeErr
 }
 
 // isTerminalStatus reports whether a task status is terminal (done/failed/timeout).
@@ -1619,7 +1649,7 @@ func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDelet
 	}
 	for _, source := range targets {
 		staged := filepath.Join(stage.stageDir, fmt.Sprintf("%d-%s", len(stage.moves), filepath.Base(source)))
-		if err := os.Rename(source, staged); err != nil {
+		if err := fileops.Rename(source, staged); err != nil {
 			cause := fmt.Errorf("stage task file %s: %w", source, err)
 			if restoreErr := stage.rollback(); restoreErr != nil {
 				return nil, errors.Join(cause, fmt.Errorf("restore partially staged task files: %w", restoreErr))
@@ -1659,7 +1689,7 @@ func (s *taskFileDeleteStage) rollback() error {
 			errs = append(errs, fmt.Errorf("create restore parent for %s: %w", move.source, err))
 			continue
 		}
-		if err := os.Rename(move.staged, move.source); err != nil {
+		if err := fileops.Rename(move.staged, move.source); err != nil {
 			errs = append(errs, fmt.Errorf("restore %s: %w", move.source, err))
 		}
 	}
@@ -1749,6 +1779,7 @@ func (m *Manager) List() []*Task {
 // Notify signals that the asset/exploration graph changed (debounced consumer
 // wakes the planner). Non-blocking.
 func (t *Task) Notify() {
+	t.workReady.signal()
 	select {
 	case t.notify <- struct{}{}:
 	default:

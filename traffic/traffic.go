@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -31,6 +32,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/fileops"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
@@ -73,6 +75,16 @@ CREATE TABLE IF NOT EXISTS blob_refs (
   PRIMARY KEY (hash, exchange_id)
 );
 CREATE INDEX IF NOT EXISTS idx_blob_refs_ex ON blob_refs(exchange_id);
+
+CREATE TABLE IF NOT EXISTS capture_sources (
+  exchange_id    TEXT PRIMARY KEY,
+  source_sha256  TEXT NOT NULL,
+  record_number  INTEGER NOT NULL,
+  captured_at_ms INTEGER NOT NULL,
+  request_sha256 TEXT NOT NULL,
+  response_sha256 TEXT NOT NULL,
+  imported_at    TEXT NOT NULL
+);
 `
 
 // ftsSchema is applied separately from indexSchema: a driver build without FTS5
@@ -174,6 +186,10 @@ type Traffic struct {
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
 func Open(dir, addr string) (*Traffic, error) {
+	return openWithUpstreamRoots(dir, addr, nil)
+}
+
+func openWithUpstreamRoots(dir, addr string, roots *x509.CertPool) (*Traffic, error) {
 	for _, d := range []string{dir, filepath.Join(dir, "_index"), filepath.Join(dir, "_blobs"), filepath.Join(dir, "_ca")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
@@ -202,9 +218,9 @@ func Open(dir, addr string) (*Traffic, error) {
 	}
 
 	p, err := mproxy.NewProxy(&mproxy.Options{
-		Addr:        addr,
-		SslInsecure: true,
-		CaRootPath:  filepath.Join(dir, "_ca"),
+		Addr:            addr,
+		UpstreamRootCAs: roots,
+		CaRootPath:      filepath.Join(dir, "_ca"),
 	})
 	if err != nil {
 		db.Close()
@@ -367,8 +383,14 @@ func (t *Traffic) Close() error {
 	if t.closed != nil {
 		t.closeOnce.Do(func() { close(t.closed) })
 	}
+	var proxyErr error
+	if t.proxy != nil {
+		proxyErr = t.proxy.Close()
+	}
 	t.reaping.Wait()
-	return t.db.Close()
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	return errors.Join(proxyErr, t.db.Close())
 }
 
 // stopping reports whether Close has been called. A nil channel (the zero value)
@@ -421,7 +443,17 @@ func (t *Traffic) maybePassthrough(f *mproxy.Flow, err error) {
 // proxyCausedErr reports whether err indicates the interception layer (not the
 // target) is at fault — HTTP/2 handling, HEAD-with-body, or a protocol violation.
 func proxyCausedErr(err error) bool {
+	var unknown x509.UnknownAuthorityError
+	var hostname x509.HostnameError
+	var invalid x509.CertificateInvalidError
+	var systemRoots x509.SystemRootsError
+	if errors.As(err, &unknown) || errors.As(err, &hostname) || errors.As(err, &invalid) || errors.As(err, &systemRoots) {
+		return false
+	}
 	s := strings.ToLower(err.Error())
+	if strings.Contains(s, "x509:") || strings.Contains(s, "certificate") {
+		return false
+	}
 	for _, p := range []string{"head request", "http2", "http/2", "protocol error", "protocol_error", "malformed"} {
 		if strings.Contains(s, p) {
 			return true
@@ -438,6 +470,9 @@ func (t *Traffic) record(f *mproxy.Flow) {
 	// can run under the same lock without racing a concurrent record.
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
+	if t.stopping() {
+		return
+	}
 	host := f.Request.URL.Hostname()
 	method := f.Request.Method
 	tmpl := db.TemplatePath(f.Request.URL.EscapedPath())
@@ -1192,6 +1227,9 @@ func (t *Traffic) deleteWhere(tx *sql.Tx, where string, args ...any) (int64, err
 	if _, err := tx.Exec(`DELETE FROM blob_refs WHERE exchange_id IN (SELECT id FROM exchanges WHERE `+where+`)`, args...); err != nil {
 		return 0, fmt.Errorf("删除 blob 引用: %w", err)
 	}
+	if _, err := tx.Exec(`DELETE FROM capture_sources WHERE exchange_id IN (SELECT id FROM exchanges WHERE `+where+`)`, args...); err != nil {
+		return 0, fmt.Errorf("删除抓包来源: %w", err)
+	}
 	res, err := tx.Exec(`DELETE FROM exchanges WHERE `+where, args...)
 	if err != nil {
 		return 0, fmt.Errorf("删除索引行: %w", err)
@@ -1295,7 +1333,7 @@ func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID i
 	}
 	for _, move := range planned {
 		source, staged := move.source, move.staged
-		if err := os.Rename(source, staged); err != nil {
+		if err := fileops.Rename(source, staged); err != nil {
 			return stageDir, moves, fmt.Errorf("移出历史流量目录 %s: %w", source, err)
 		}
 		moves = append(moves, stagedTrafficPath{source: source, staged: staged})
@@ -1336,7 +1374,7 @@ func restoreTrees(stageDir string, moves []stagedTrafficPath) error {
 			errs = append(errs, fmt.Errorf("inspect restore destination %s: %w", move.source, err))
 			continue
 		}
-		if err := os.Rename(move.staged, move.source); err != nil {
+		if err := fileops.Rename(move.staged, move.source); err != nil {
 			errs = append(errs, fmt.Errorf("restore %s: %w", move.source, err))
 		}
 	}

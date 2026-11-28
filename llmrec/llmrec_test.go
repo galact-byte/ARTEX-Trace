@@ -2,9 +2,12 @@ package llmrec
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"os"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/llm"
@@ -82,6 +85,122 @@ func (meteredStreamProvider) Stream(context.Context, llm.CompletionRequest) iter
 	}
 }
 
+func TestStreamLatencyExcludesDeferredConsumption(t *testing.T) {
+	dsn := os.Getenv("ARTEX_PG_DSN")
+	if dsn == "" {
+		t.Skip("requires isolated ARTEX_PG_DSN")
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pg.Close()
+	if err := pg.EnsureLLMUsageTable(); err != nil {
+		t.Fatal(err)
+	}
+	profile := "deferred-stream-" + uuid.NewString()
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM llm_usage WHERE profile_name=$1`, profile) })
+	recorder := Wrap(meteredStreamProvider{}, pg, "fixture", profile, "", "", func() bool { return false })
+	stream := recorder.Stream(t.Context(), llm.CompletionRequest{})
+	time.Sleep(300 * time.Millisecond)
+	consumedAt := time.Now()
+	for _, err := range stream {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	consumedMs := time.Since(consumedAt).Milliseconds()
+	var latency, count int64
+	if err := pg.QueryRow(`SELECT count(*),max(latency_ms) FROM llm_usage WHERE profile_name=$1`, profile).Scan(&count, &latency); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 || latency > consumedMs+100 {
+		t.Fatalf("deferred consumption counted as provider latency: rows=%d latency=%dms consumption=%dms", count, latency, consumedMs)
+	}
+}
+
+func TestModelTimingRecordsActualCalls(t *testing.T) {
+	dsn := os.Getenv("ARTEX_PG_DSN")
+	if dsn == "" {
+		t.Skip("requires isolated ARTEX_PG_DSN")
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pg.Close()
+	if err := pg.EnsureLLMUsageTable(); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"complete", "stream", "error", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			task, err := pg.CreateTask("timing "+mode, "fixture", nil, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pg.DeleteTask(task.ID)
+			provider := timingProvider{fail: mode == "error"}
+			recorder := Wrap(provider, pg, "fixture", "timing", "", "", func() bool { return false })
+			ctx := WithTaskID(t.Context(), strconv.FormatInt(task.ID, 10))
+			if mode == "complete" {
+				_, _, _, err = recorder.Complete(ctx, llm.CompletionRequest{})
+			} else {
+				stream := recorder.Stream(ctx, llm.CompletionRequest{})
+				time.Sleep(100 * time.Millisecond)
+				for _, callErr := range stream {
+					err = callErr
+					if mode == "cancel" {
+						break
+					}
+				}
+			}
+			if (err != nil) != (mode == "error") {
+				t.Fatalf("mode=%s err=%v", mode, err)
+			}
+			var count int
+			var elapsed int64
+			var outcome string
+			err = pg.QueryRow(`SELECT count(*),COALESCE(max(EXTRACT(EPOCH FROM (ended_at-started_at))*1000),0)::bigint,COALESCE(max(outcome),'') FROM task_timing_spans WHERE task_id=$1 AND kind='model' AND ended_at IS NOT NULL`, task.ID).Scan(&count, &elapsed, &outcome)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "ok"
+			if mode == "error" {
+				want = "error"
+			}
+			if mode == "cancel" {
+				want = "interrupted"
+			}
+			if count != 1 || elapsed < 15 || elapsed > 95 || outcome != want {
+				t.Fatalf("missing or invalid model interval: count=%d elapsed=%d outcome=%q want=%s", count, elapsed, outcome, want)
+			}
+		})
+	}
+}
+
+type timingProvider struct{ fail bool }
+
+func (p timingProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	time.Sleep(20 * time.Millisecond)
+	if p.fail {
+		return llm.Message{}, "", llm.Usage{}, errors.New("fixture failure")
+	}
+	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("done")}}, "stop", llm.Usage{}, nil
+}
+func (p timingProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
+		time.Sleep(20 * time.Millisecond)
+		if p.fail {
+			yield(llm.StreamEvent{}, errors.New("fixture failure"))
+			return
+		}
+		if !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "done"}, nil) {
+			return
+		}
+		yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+	}
+}
+
 func TestSideUsageRecordedOnceOnConsumerCancellation(t *testing.T) {
 	dsn := os.Getenv("ARTEX_PG_DSN")
 	if dsn == "" {
@@ -92,6 +211,9 @@ func TestSideUsageRecordedOnceOnConsumerCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pg.Close()
+	if err := pg.EnsureLLMUsageTable(); err != nil {
+		t.Fatal(err)
+	}
 	for _, early := range []bool{false, true} {
 		profile := "btw-metering-" + uuid.NewString()
 		ctx, cancel := context.WithCancel(transcript.WithSessionID(t.Context(), "exp0-btw-test"))

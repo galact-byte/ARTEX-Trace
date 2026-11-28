@@ -1,135 +1,169 @@
-name: release
+name: Windows release
+
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write # 创建 Release 需要
+  contents: read
 
 jobs:
-  # ① 前端静态导出（一次），产物给交叉编译各平台复用
-  frontend:
+  dependencies:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.12.0"
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            skills/api-recon/scripts/package-lock.json
+      - name: Restore and audit locked dependencies
+        run: |
+          npm --prefix web ci --no-audit --no-fund
+          npm --prefix skills/api-recon/scripts ci --ignore-scripts --no-audit --no-fund
+          npm --prefix web audit
+          npm --prefix skills/api-recon/scripts audit
+      - name: Verify frontend types and browser harvesting on minimum Node version
+        run: |
+          node web/node_modules/typescript/bin/tsc --noEmit -p web/tsconfig.json
+          node --test skills/api-recon/scripts/runtime_harvest.test.mjs
+
+  windows:
+    needs: dependencies
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      GOTOOLCHAIN: local
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: npm ci
-        working-directory: web
-      - run: npm run build:static
-        working-directory: web
+      - name: Restore locked dependencies
+        shell: pwsh
+        run: |
+          go mod download
+          if ($LASTEXITCODE -ne 0) { throw "Go dependency restore failed" }
+          npm --prefix web ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "Frontend dependency restore failed" }
+          npm --prefix skills/api-recon/scripts ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "Recon dependency restore failed" }
+          node --test skills/api-recon/scripts/runtime_harvest.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Windows browser harvesting failed" }
+          Remove-Item skills/api-recon/scripts/node_modules -Recurse -Force
+      - name: Fetch and verify official runtimes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifest = Get-Content scripts/windows-runtimes.json -Raw | ConvertFrom-Json
+          $runtime = Join-Path $env:RUNNER_TEMP 'artex-runtimes'
+          New-Item -ItemType Directory -Path $runtime | Out-Null
+          $pgZip = Join-Path $runtime 'postgresql.zip'
+          Invoke-WebRequest $manifest.postgresql.url -OutFile $pgZip
+          if ((Get-FileHash $pgZip -Algorithm SHA256).Hash -ne $manifest.postgresql.sha256) { throw 'PostgreSQL checksum mismatch' }
+          Expand-Archive $pgZip -DestinationPath $runtime
+          $pg = Join-Path $runtime 'pgsql'
+          $cab = Join-Path $runtime 'webview2.cab'
+          Invoke-WebRequest $manifest.webview2.url -OutFile $cab
+          if ((Get-FileHash $cab -Algorithm SHA256).Hash -ne $manifest.webview2.sha256) { throw 'WebView2 pinned checksum mismatch' }
+          $signature = Get-AuthenticodeSignature $cab
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|,\s*)CN=Microsoft Corporation(,|$)') { throw 'Invalid Microsoft runtime signature' }
+          $wvRoot = Join-Path $runtime 'webview2'
+          New-Item -ItemType Directory -Path $wvRoot | Out-Null
+          expand.exe $cab '-F:*' $wvRoot
+          if ($LASTEXITCODE -ne 0) { throw 'WebView2 extraction failed' }
+          $wv = Join-Path $wvRoot "Microsoft.WebView2.FixedVersionRuntime.$($manifest.webview2.version).x64"
+          $exeSignature = Get-AuthenticodeSignature (Join-Path $wv 'msedgewebview2.exe')
+          if ($exeSignature.Status -ne 'Valid' -or $exeSignature.SignerCertificate.Subject -notmatch '(^|,\s*)CN=Microsoft Corporation(,|$)') { throw 'Invalid Microsoft runtime executable signature' }
+          Copy-Item licenses/webview2-fixed-license.txt (Join-Path $wv 'LICENSE.txt')
+          "ARTEX_PG_BIN=$pg/bin" >> $env:GITHUB_ENV
+          "ARTEX_POSTGRES_DIR=$pg" >> $env:GITHUB_ENV
+          "ARTEX_WEBVIEW_DIR=$wv" >> $env:GITHUB_ENV
+          "GOPROXY=off" >> $env:GITHUB_ENV
+      - name: Test and build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pg = $env:ARTEX_PG_BIN
+          $pgdata = Join-Path $env:RUNNER_TEMP 'artex-test-pgdata'
+          $pwfile = Join-Path $env:RUNNER_TEMP 'artex-test-password'
+          $password = [guid]::NewGuid().ToString('N')
+          Set-Content $pwfile $password -Encoding ascii
+          $port = 55432
+          & "$pg/initdb.exe" -D $pgdata -U artex_test --auth=scram-sha-256 "--pwfile=$pwfile" -E UTF8 --locale=C
+          if ($LASTEXITCODE -ne 0) { throw 'Test database initialization failed' }
+          Remove-Item $pwfile
+          $started = $false
+          try {
+            & "$pg/pg_ctl.exe" -D $pgdata -l (Join-Path $env:RUNNER_TEMP 'artex-test-postgres.log') -o "-p $port -c listen_addresses=127.0.0.1" -w start
+            if ($LASTEXITCODE -ne 0) { throw 'Test database startup failed' }
+            $started = $true
+            $env:ARTEX_PG_DSN = "postgres://artex_test:${password}@127.0.0.1:$port/postgres?sslmode=disable"
+            $env:ARTEX_TEST_PG_BIN = $pg
+            go test -p 1 ./... -count=2
+            if ($LASTEXITCODE -ne 0) { throw 'Go tests failed' }
+            go vet ./...
+            if ($LASTEXITCODE -ne 0) { throw 'Go vet failed' }
+            go test -tags desktop ./cmd/artex ./internal/backend ./internal/desktop -count=2
+            if ($LASTEXITCODE -ne 0) { throw 'Desktop tests failed' }
+            go vet -tags desktop ./cmd/artex
+            if ($LASTEXITCODE -ne 0) { throw 'Desktop vet failed' }
+          } finally {
+            if ($started) { & "$pg/pg_ctl.exe" -D $pgdata -m fast -w stop }
+            Remove-Item $pwfile -ErrorAction SilentlyContinue
+          }
+          Push-Location web
+          try {
+            node --test src/lib/*.test.mjs
+            if ($LASTEXITCODE -ne 0) { throw 'Frontend tests failed' }
+          } finally { Pop-Location }
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { 'dev-trace-ci' }
+          & cmd.exe /d /c build-windows.bat -version $version -postgres-dir $env:ARTEX_POSTGRES_DIR -webview-dir $env:ARTEX_WEBVIEW_DIR
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop client package build failed' }
+          & cmd.exe /d /c build-windows.bat -version $version -skip-frontend -server
+          if ($LASTEXITCODE -ne 0) { throw 'Web server package build failed' }
       - uses: actions/upload-artifact@v4
         with:
-          name: web-dist
-          path: web/out
+          name: windows-packages
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
 
-  # ② 五平台交叉编译（内嵌前端）+ 打 zip
-  binaries:
-    needs: frontend
+  release:
+    if: github.ref_type == 'tag'
+    needs: windows
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - { goos: linux, goarch: amd64 }
-          - { goos: linux, goarch: arm64 }
-          - { goos: darwin, goarch: amd64 }
-          - { goos: darwin, goarch: arm64 }
-          - { goos: windows, goarch: amd64 }
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.26"
-          cache: true
       - uses: actions/download-artifact@v4
         with:
-          name: web-dist
-          path: server/webui/dist
-      - name: Build and package with build.sh
-        env:
-          ARTEX_TARGET_OS: ${{ matrix.goos }}
-          ARTEX_TARGET_ARCH: ${{ matrix.goarch }}
-          ARTEX_BUILD_VERSION: ${{ github.ref_name }}
-          ARTEX_SKIP_FRONTEND: "1"
-          ARTEX_SKIP_NPM_CI: "1"
-          # UPX 自解压 ELF 在部分 Linux 内核、虚拟化和安全策略下会崩溃。
-          # Release 使用 Go linker 裁剪和 zip 压缩，优先保证可移植性。
-          ARTEX_COMPRESS: "0"
-          ARTEX_PACKAGE: "1"
-          ARTEX_PACKAGE_DIR: dist
-        run: |
-          ./build.sh --target "${ARTEX_TARGET_OS}/${ARTEX_TARGET_ARCH}"
-      - name: Smoke test Linux amd64 binary
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
-        run: dist/artex-linux-amd64/artex -h
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pkg-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: "dist/*.zip"
-      # Linux 生二进制单独上传，供 docker job 复用（免在镜像里重编前端+Go）
-      - if: matrix.goos == 'linux'
-        uses: actions/upload-artifact@v4
-        with:
-          name: bin-linux-${{ matrix.goarch }}
-          path: dist/artex-linux-${{ matrix.goarch }}/artex
-
-  # ③ 汇总所有 zip → 创建 GitHub Release
-  release:
-    needs: binaries
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: pkg-*
-          merge-multiple: true
+          name: windows-packages
           path: dist
-      - name: Generate checksums
-        working-directory: dist
-        run: sha256sum *.zip > SHA256SUMS
+      - name: Verify release checksums and notes
+        shell: bash
+        run: |
+          cd dist
+          sha256sum --check SHA256SUMS
+          test -s "../releases/${GITHUB_REF_NAME}.md"
       - uses: softprops/action-gh-release@v2
         with:
+          draft: true
+          body_path: releases/${{ github.ref_name }}.md
           files: |
             dist/*.zip
             dist/SHA256SUMS
-          generate_release_notes: true
-
-  # ④ 多架构镜像 → 推 Docker Hub（复用 binaries 编好的 Linux 二进制，
-  #    镜像里只装工具 + 放二进制；arm64 仅需模拟 apt 层，构建快很多）
-  docker:
-    needs: binaries
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4 # 取 Dockerfile 与 skills/
-      - uses: actions/download-artifact@v4
-        with:
-          name: bin-linux-amd64
-          path: dist/amd64
-      - uses: actions/download-artifact@v4
-        with:
-          name: bin-linux-arm64
-          path: dist/arm64
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - uses: docker/metadata-action@v5
-        id: meta
-        with:
-          images: autumn27/artex
-          tags: |
-            type=ref,event=tag
-            type=raw,value=latest
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          fail_on_unmatched_files: true

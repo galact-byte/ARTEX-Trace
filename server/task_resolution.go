@@ -57,11 +57,10 @@ func (s *Server) resolveTaskRoleLLM(t *Task, agentKey string) (taskLLMResolution
 		if err != nil {
 			return taskLLMResolution{}, fmt.Errorf("load agent LLM profile: %w", err)
 		}
-		if p != nil {
-			resolved := s.resolutionFromProfile(p, "agent_binding")
-			if resolved.Available {
-				return resolved, nil
-			}
+		resolved := s.resolutionFromProfile(p, "agent_binding")
+		resolved.ProfileID = a.LLMProfileID
+		if resolved.Available || !(s.m.LLMPoolEnabled() && s.m.LLMPoolBindFallback()) {
+			return resolved, nil
 		}
 	}
 	state := t.llmStateSnapshot()

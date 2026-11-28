@@ -51,6 +51,7 @@ func (s *Server) wireInterceptReviewer() {
 		ctx = llmrec.WithWorker(ctx, judgeWorkerLane)
 		text, err := reviewCompletion(ctx, prov, prompt, input)
 		if err != nil {
+			s.handleBudgetStop(llmrec.TaskIDFrom(ctx), err)
 			return intercept.Decision{ProfileID: profileID}, err
 		}
 		v := intercept.ParseVerdict(text)

@@ -380,7 +380,7 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	// derived_from — possibly several facts combined) and its yields (the
 	// facts/findings it produced). factFrom maps a fact → the intent that
 	// produced it. This is the relationship layer the flat lists lacked.
-	edges, _ := t.ts.Edges(5000)
+	edges, edgeErr := t.ts.Edges(5000)
 	parentsOf := map[int64][]int64{}
 	yieldsOf := map[int64][]int64{}
 	factFrom := map[int64]int64{}
@@ -411,7 +411,12 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	const openIntentsCap = 30
 	fr, _ := t.ts.Frontier(openIntentsCap) // priority DESC, id ASC —— 优先级最高的前 N 条；真实总数见 frontier_open
 	out["open_intents"] = compactIntents(fr, parentsOf, yieldsOf)
-	all, _ := t.ts.ListByKind(db.KindIntent, 300)
+	all, intentErr := t.ts.ListByKind(db.KindIntent, 300)
+	if intentErr == nil && edgeErr == nil {
+		out["repetition_review"] = repetitionReview(all, parentsOf, yieldsOf, len(edges) >= 5000)
+	} else {
+		out["repetition_review"] = map[string]any{"available": false, "note": "重复方向检查读取失败，不能据此判断没有重复或已经停滞。"}
+	}
 	var running, recentDone []*db.Node
 	for _, n := range all {
 		switch n.State {
@@ -524,6 +529,11 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	if t.as != nil && t.ts != nil && t.taskID > 0 {
 		{
 			m := map[string]any{}
+			if scope, err := t.taskScopeOverview(); err == nil {
+				for key, value := range scope {
+					m[key] = value
+				}
+			}
 			if !t.coverageDisabled {
 				if cov, err := t.as.TaskCoverageWithSources(t.taskID); err == nil {
 					m["denominator"] = cov.Denominator
@@ -1129,6 +1139,8 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			// no-op，不影响其正常产意图。意图节点已在上面建好(open)，复活时不会被误判抽干。
 			if createdAny && t.resumeTask != nil {
 				t.resumeTask()
+			} else if createdAny && t.notify != nil {
+				t.notify()
 			}
 
 			if !batch { // 单条：保持原返回
