@@ -1,4 +1,4 @@
-// Command capturecheck rejects uniform client areas in native smoke screenshots.
+// Command capturecheck rejects blank and startup-only native smoke screenshots.
 package main
 
 import (
@@ -24,6 +24,11 @@ func screenshotReady(path string) (bool, error) {
 	r, g, b, a := frame.At(left, top).RGBA()
 	for y := top; y < bottom; y++ {
 		for x := left; x < right; x++ {
+			// The startup page has only centered text; require content outside it.
+			if x >= bounds.Min.X+bounds.Dx()/3 && x < bounds.Max.X-bounds.Dx()/3 &&
+				y >= bounds.Min.Y+bounds.Dy()/3 && y < bounds.Max.Y-bounds.Dy()/3 {
+				continue
+			}
 			pr, pg, pb, pa := frame.At(x, y).RGBA()
 			if pr != r || pg != g || pb != b || pa != a {
 				return true, nil
