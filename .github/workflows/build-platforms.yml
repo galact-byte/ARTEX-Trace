@@ -141,6 +141,12 @@ jobs:
         run: |
           test "$(cat web/out/SOURCE_REVISION)" = "$GITHUB_SHA"
           npm --prefix skills/api-recon/scripts ci --no-audit --no-fund
+      - name: Prepare and verify Chinese glyph coverage for screenshots
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fc-match -f '%{family}\n%{lang}\n' 'sans:lang=zh'
+          fc-match -f '%{lang}' 'sans:lang=zh' | grep -q 'zh'
       - name: Render update states using installed Chromium and simulated API
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome-stable || command -v google-chrome || command -v chromium)"
