@@ -49,16 +49,25 @@ jobs:
           if grep -E '\[build failed\]|undefined:|syntax error:' "$RUNNER_TEMP/automatic-update-red.log"; then exit 1; fi
           grep -F -- '--- FAIL: TestAutomaticUpdateStagesPublishedWebPackage' "$RUNNER_TEMP/automatic-update-red.log"
           grep -F -- '--- FAIL: TestAutomaticUpdateOffersInstallForPublishedDelivery' "$RUNNER_TEMP/automatic-update-red.log"
-      - name: Exercise complete updater and related server regressions
+      - name: Locate native PostgreSQL on Ubuntu runner
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          binary="$(find /usr/lib/postgresql -path '*/bin/initdb' -type f | sort -V | tail -n 1)"
+          test -x "$binary"
+          echo "ARTEX_TEST_PG_BIN=$(dirname "$binary")" >> "$GITHUB_ENV"
+      - name: Locate native PostgreSQL on Windows runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $binary = Get-ChildItem "$env:ProgramFiles/PostgreSQL/*/bin/initdb.exe" | Sort-Object FullName | Select-Object -Last 1
+          if (-not $binary) { throw 'Runner native PostgreSQL is required' }
+          "ARTEX_TEST_PG_BIN=$($binary.DirectoryName)" >> $env:GITHUB_ENV
+      - name: Exercise complete updater and related server regressions with a real database
         shell: bash
         run: |
           set -eo pipefail
-          go test -p 1 ./selfupdate ./server ./internal/backend ./internal/startuptrace ./internal/windowsbuild -count=1 -v 2>&1 | tee "$RUNNER_TEMP/automatic-update-green.log"
-          python -B -m unittest discover -s scripts -p platform_build_test.py -v 2>&1 | tee "$RUNNER_TEMP/automatic-update-packaging.log"
-      - name: Compile Windows desktop entrypoint with updater wiring
-        if: runner.os == 'Windows'
-        shell: bash
-        run: go test -p 1 -tags desktop ./cmd/artex -run '^TestDesktop' -count=1 -v
+          python -B scripts/update_regression.py 2>&1 | tee "$RUNNER_TEMP/automatic-update-green.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
