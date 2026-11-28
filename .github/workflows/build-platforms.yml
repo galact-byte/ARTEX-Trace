@@ -61,7 +61,7 @@ jobs:
         run: |
           set -o pipefail
           for attempt in 1 2 3; do
-            xvfb-run -a dbus-run-session -- /opt/artex-trace/artex -test.run '^TestDesktopBackendWaitsForLoadingDocumentAndStartsOnce$' -test.timeout=30s -test.v 2>&1 | tee "$RUNNER_TEMP/startup-$attempt.log"
+            xvfb-run -a dbus-run-session -- /opt/artex-trace/artex -test.run '^TestDesktop(BackendWaitsForLoadingDocumentAndStartsOnce|StartupRegressionRejectsLegacyOrder)$' -test.timeout=30s -test.v 2>&1 | tee "$RUNNER_TEMP/startup-$attempt.log"
           done
       - uses: actions/upload-artifact@v4
         if: always()

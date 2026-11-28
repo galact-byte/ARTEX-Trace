@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,8 +21,8 @@ import (
 
 func TestMain(m *testing.M) {
 	// GTK must run on the process's original main thread, not a test goroutine.
-	if os.Getenv("ARTEX_NATIVE_STARTUP_PROBE") == "1" {
-		if err := runDesktopStartupProbe(); err != nil {
+	if mode := os.Getenv("ARTEX_NATIVE_STARTUP_PROBE"); mode != "" {
+		if err := runDesktopStartupProbe(mode == "legacy"); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -31,6 +32,23 @@ func TestMain(m *testing.M) {
 }
 
 func TestDesktopBackendWaitsForLoadingDocumentAndStartsOnce(t *testing.T) {
+	output, err := runNativeDesktopStartupProbe(t, "fixed")
+	t.Log(string(output))
+	if err != nil {
+		t.Fatalf("native startup probe failed within the original 15-second budget: %v", err)
+	}
+}
+
+func TestDesktopStartupRegressionRejectsLegacyOrder(t *testing.T) {
+	output, err := runNativeDesktopStartupProbe(t, "legacy")
+	t.Log(string(output))
+	if err == nil || !strings.Contains(string(output), "backend started before the initial loading document was ready") {
+		t.Fatalf("legacy order did not produce the expected startup-readiness failure: %v", err)
+	}
+}
+
+func runNativeDesktopStartupProbe(t *testing.T, mode string) ([]byte, error) {
+	t.Helper()
 	if os.Getenv("DISPLAY") == "" {
 		t.Skip("requires the isolated native startup-check display")
 	}
@@ -41,16 +59,12 @@ func TestDesktopBackendWaitsForLoadingDocumentAndStartsOnce(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, executable)
-	cmd.Env = append(os.Environ(), "ARTEX_NATIVE_STARTUP_PROBE=1")
+	cmd.Env = append(os.Environ(), "ARTEX_NATIVE_STARTUP_PROBE="+mode)
 	cmd.WaitDelay = time.Second
-	output, err := cmd.CombinedOutput()
-	t.Log(string(output))
-	if err != nil {
-		t.Fatalf("native startup probe failed within the original 15-second budget: %v", err)
-	}
+	return cmd.CombinedOutput()
 }
 
-func runDesktopStartupProbe() error {
+func runDesktopStartupProbe(legacy bool) error {
 	var loadingReady, tasksReady, startedEarly atomic.Bool
 	var starts atomic.Int32
 	mux := http.NewServeMux()
@@ -80,12 +94,13 @@ func runDesktopStartupProbe() error {
 		Title: "ARTEX startup regression", Width: 800, Height: 600,
 		HTML: fmt.Sprintf(`<!doctype html><title>Starting</title><h1>Starting</h1><img src="%s/loading-ready.svg" alt="">`, server.URL),
 	})
-	window.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+	window.OnWindowEvent(events.Linux.WindowLoadFinished, func(*application.WindowEvent) {
+		fmt.Fprintf(os.Stdout, "native document finished: loading_ready=%t tasks_ready=%t\n", loadingReady.Load(), tasksReady.Load())
 		if tasksReady.Load() || (startedEarly.Load() && loadingReady.Load()) {
 			time.AfterFunc(250*time.Millisecond, app.Quit)
 		}
 	})
-	onDesktopReady(window, func() {
+	start := func() {
 		count := starts.Add(1)
 		ready := loadingReady.Load()
 		fmt.Fprintf(os.Stdout, "backend start %d: loading_document_ready=%t\n", count, ready)
@@ -93,7 +108,13 @@ func runDesktopStartupProbe() error {
 			startedEarly.Store(true)
 		}
 		application.InvokeAsync(func() { window.SetURL(server.URL + "/tasks") })
-	})
+	}
+	if legacy {
+		// Keep the former call-site order as a negative control for this native probe.
+		app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { start() })
+	} else {
+		onDesktopReady(window, start)
+	}
 	if err := app.Run(); err != nil {
 		return err
 	}
@@ -102,7 +123,7 @@ func runDesktopStartupProbe() error {
 		problems = append(problems, errors.New("backend started before the initial loading document was ready; navigation can be overwritten by initial HTML"))
 	}
 	if got := starts.Load(); got != 1 {
-		problems = append(problems, fmt.Errorf("backend starts = %d, want exactly 1 across initial and task-page runtime events", got))
+		problems = append(problems, fmt.Errorf("backend starts = %d, want exactly 1 across initial and task-page load events", got))
 	}
 	if !tasksReady.Load() {
 		problems = append(problems, errors.New("task document did not load within the original 15-second budget"))
