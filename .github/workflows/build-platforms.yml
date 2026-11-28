@@ -9,6 +9,9 @@ on:
       version:
         type: string
         required: true
+      platform:
+        type: string
+        default: all
   workflow_dispatch:
     inputs:
       phase:
@@ -16,6 +19,11 @@ on:
         type: choice
         options: [contracts, capture-check, update-check, update-ui, verify-runtime, full]
         default: full
+      platform:
+        description: Native platform to validate (full phase only)
+        type: choice
+        options: [all, windows-arm64]
+        default: all
 
 permissions:
   contents: read
@@ -181,13 +189,15 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include:
-          - { os: windows, arch: amd64, runner: windows-2025, cgo: "0" }
-          - { os: windows, arch: arm64, runner: windows-11-arm, cgo: "0" }
-          - { os: darwin, arch: amd64, runner: macos-15-intel, cgo: "1" }
-          - { os: darwin, arch: arm64, runner: macos-15, cgo: "1" }
-          - { os: linux, arch: amd64, runner: ubuntu-24.04, cgo: "1" }
-          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm, cgo: "1" }
+        include: >-
+          ${{ fromJSON(inputs.platform == 'windows-arm64' &&
+          '[{"os":"windows","arch":"arm64","runner":"windows-11-arm","cgo":"0"}]' ||
+          '[{"os":"windows","arch":"amd64","runner":"windows-2025","cgo":"0"},
+          {"os":"windows","arch":"arm64","runner":"windows-11-arm","cgo":"0"},
+          {"os":"darwin","arch":"amd64","runner":"macos-15-intel","cgo":"1"},
+          {"os":"darwin","arch":"arm64","runner":"macos-15","cgo":"1"},
+          {"os":"linux","arch":"amd64","runner":"ubuntu-24.04","cgo":"1"},
+          {"os":"linux","arch":"arm64","runner":"ubuntu-24.04-arm","cgo":"1"}]') }}
     name: ${{ matrix.os }}-${{ matrix.arch }} desktop + web
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
