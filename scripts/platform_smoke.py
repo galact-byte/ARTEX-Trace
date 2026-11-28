@@ -64,7 +64,7 @@ def capture(destination, process_id=None):
         if not isinstance(process_id, int) or process_id <= 0:
             raise ValueError("Window capture requires a target process")
         progress = destination.with_suffix(".capture.log")
-        progress.write_text("capture: launching Windows PowerShell\n", encoding="utf-8")
+        progress.write_text("capture: launching PowerShell 7\n", encoding="utf-8")
         script = f"""$ErrorActionPreference='Stop';
 function Trace-Capture([string]$stage) {{
     [System.IO.File]::AppendAllText('{str(progress).replace(chr(39), chr(39)*2)}', $stage + [Environment]::NewLine);
@@ -92,7 +92,7 @@ finally {{ $g.ReleaseHdc($dc); $g.Dispose() }}
 Trace-Capture 'capture: save target image';
 try {{ $b.Save('{str(destination).replace(chr(39), chr(39)*2)}') }} finally {{ $b.Dispose() }}"""
         try:
-            run("powershell", "-NoProfile", "-Command", script, timeout=15)
+            run("pwsh", "-NoProfile", "-Command", script, timeout=15)
         except subprocess.TimeoutExpired:
             print(progress.read_text(encoding="utf-8-sig"), flush=True)
             raise
