@@ -181,7 +181,7 @@ jobs:
           retention-days: 7
 
   update-ui:
-    if: inputs.phase == 'update-ui'
+    if: inputs.phase == 'update-ui' || inputs.phase == 'full' || contains(github.event.head_commit.message, '[build-platforms]')
     needs: [contracts, frontend]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -269,7 +269,7 @@ jobs:
         if: matrix.os == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev patchelf desktop-file-utils libgdk-pixbuf2.0-bin librsvg2-bin libfuse2t64 xvfb dbus-x11 openbox xdotool scrot
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
       - name: Restore native Go dependencies
         run: go mod download
       - name: Fetch verified Windows runtimes
@@ -292,9 +292,6 @@ jobs:
           echo "ARTEX_TEST_PG_BIN=$RUNNER_TEMP/native-pgsql/bin" >> "$GITHUB_ENV"
       - name: Native regressions and real database lifecycle
         run: python -B scripts/native_checks.py
-      - name: Install pinned Wails AppImage tool
-        if: matrix.os == 'linux'
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
       - name: Package desktop client and Web server
         run: |
           python -B scripts/platform_build.py --version "$BUILD_VERSION" --arch "${{ matrix.arch }}" --kind desktop
@@ -302,65 +299,20 @@ jobs:
       - name: Exercise unmodified packaged binaries
         if: matrix.os != 'linux'
         run: python -B scripts/platform_smoke.py --version "$BUILD_VERSION" --arch "${{ matrix.arch }}"
-      - name: Allow user namespaces only for the packaged AppImage on this runner
-        if: matrix.os == 'linux'
-        env:
-          TARGET_ARCH: ${{ matrix.arch }}
-        run: |
-          test "$GITHUB_ACTIONS" = true
-          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
-          test -z "${WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS:-}"
-          if unshare --user --map-root-user -- true; then
-            echo 'Unrelated process unexpectedly bypassed user namespace restrictions' >&2
-            exit 1
-          fi
-          python3 -B - <<'PY'
-          import json, os, pathlib, re
-          root = pathlib.Path.cwd().resolve()
-          name = f'artex-{os.environ["BUILD_VERSION"]}-desktop-linux-{os.environ["TARGET_ARCH"]}'
-          receipt = json.loads((root / 'dist' / (name + '.build.json')).read_text(encoding='utf-8'))
-          binary = pathlib.Path(receipt['desktop_path']).resolve(strict=True)
-          if binary.parent != root / 'dist' or binary.name != name + '.AppImage' or not re.fullmatch(r'/[A-Za-z0-9_./-]+', str(binary)):
-              raise ValueError('AppArmor attachment must be the exact packaged AppImage path')
-          evidence = root / 'dist/evidence'
-          evidence.mkdir(exist_ok=True)
-          policy = 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile artex-ci "' + str(binary) + '" flags=(default_allow) {\n  userns,\n}\n'
-          with (evidence / 'artex-ci.apparmor').open('x', encoding='utf-8') as stream:
-              stream.write(policy)
-          print(policy)
-          PY
-          sudo apparmor_parser -a dist/evidence/artex-ci.apparmor
-          touch "$RUNNER_TEMP/artex-ci-profile-loaded"
-          sudo grep '^artex-ci ' /sys/kernel/security/apparmor/profiles
-          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
-          if unshare --user --map-root-user -- true; then
-            echo 'Path-limited profile unexpectedly allowed an unrelated process' >&2
-            exit 1
-          fi
-      - name: Exercise Linux AppImage and Web server
+      - name: Build screenshot checker for the separate installation runner
         if: matrix.os == 'linux'
         run: |
-          export ARTEX_CAPTURE_CHECK="$RUNNER_TEMP/artex-capture-check"
-          go build -o "$ARTEX_CAPTURE_CHECK" ./scripts/capturecheck
-          xvfb-run -a -s '-screen 0 1440x1000x24' dbus-run-session -- sh -c 'openbox >/tmp/artex-openbox.log 2>&1 & python3 -B scripts/platform_smoke.py --version "$BUILD_VERSION" --arch "${{ matrix.arch }}"'
-      - name: Remove runner-only AppArmor profile and verify restrictions remain
-        if: always() && matrix.os == 'linux'
-        run: |
-          if test -f "$RUNNER_TEMP/artex-ci-profile-loaded"; then
-            {
-              sudo apparmor_parser -R dist/evidence/artex-ci.apparmor
-              if sudo grep '^artex-ci ' /sys/kernel/security/apparmor/profiles; then
-                echo 'Runner-only AppArmor profile was not removed' >&2
-                exit 1
-              fi
-              test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
-              if unshare --user --map-root-user -- true; then
-                echo 'Unrelated process unexpectedly bypassed restrictions after cleanup' >&2
-                exit 1
-              fi
-              echo 'Runner profile removed; global user namespace restriction remains enabled'
-            } 2>&1 | tee dist/evidence/apparmor-cleanup.log
-          fi
+          mkdir -p dist/runtime-checks
+          go build -o dist/runtime-checks/capturecheck ./scripts/capturecheck
+          printf '%s' "$GITHUB_SHA" > dist/runtime-checks/SOURCE_REVISION
+          (cd dist/runtime-checks && sha256sum capturecheck > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'linux'
+        with:
+          name: linux-${{ matrix.arch }}-runtime-checks
+          path: dist/runtime-checks/
+          retention-days: 7
+          if-no-files-found: error
       - name: Save build and native test evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -379,8 +331,79 @@ jobs:
           path: |
             dist/*.zip
             dist/*.tar.gz
-            dist/*.AppImage
+            dist/*.deb
             dist/SHA256SUMS
             dist/*.build.json
           if-no-files-found: error
           retention-days: 14
+
+  linux-installation:
+    if: (inputs.phase == 'full' || contains(github.event.head_commit.message, '[build-platforms]')) && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'linux')
+    needs: native
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    name: linux-${{ matrix.arch }} clean installation
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUILD_VERSION: ${{ inputs.version || format('dev-platforms-{0}', github.run_number) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}-packages
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}-runtime-checks
+          path: ${{ runner.temp }}/artex-runtime-checks
+      - name: Verify package checksums and checker source identity
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          test "$(cat "$RUNNER_TEMP/artex-runtime-checks/SOURCE_REVISION")" = "$GITHUB_SHA"
+          (cd "$RUNNER_TEMP/artex-runtime-checks" && sha256sum --check SHA256SUMS)
+          chmod 755 "$RUNNER_TEMP/artex-runtime-checks/capturecheck"
+          echo "ARTEX_CAPTURE_CHECK=$RUNNER_TEMP/artex-runtime-checks/capturecheck" >> "$GITHUB_ENV"
+      - name: Prepare a separate runtime-only Ubuntu environment
+        run: |
+          mkdir -p dist/evidence
+          {
+            cat /etc/os-release
+            dpkg --print-architecture
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends xvfb dbus-x11 openbox xdotool scrot desktop-file-utils libglib2.0-bin
+            sudo apt-get purge -y libgtk-4-dev libwebkitgtk-6.0-dev libgtk-4-1 libwebkitgtk-6.0-4
+            for package in libgtk-4-dev libwebkitgtk-6.0-dev libgtk-4-1 libwebkitgtk-6.0-4; do
+              if dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed; then
+                echo "Unexpected inherited runtime/development dependency: $package" >&2
+                exit 1
+              fi
+            done
+            test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+          } 2>&1 | tee dist/evidence/runtime-baseline.log
+      - name: Install real packages and verify the complete lifecycle as an ordinary user
+        run: |
+          xvfb-run -a -s '-screen 0 1440x1000x24' dbus-run-session -- sh -c 'openbox >"$RUNNER_TEMP/artex-openbox.log" 2>&1 & python3 -B scripts/linux_install_smoke.py --version "$BUILD_VERSION" --arch "${{ matrix.arch }}"' 2>&1 | tee dist/evidence/installation.log
+      - name: Save installed-package native and security evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}-installed-evidence
+          path: |
+            dist/evidence/*.png
+            dist/evidence/*.json
+            dist/evidence/*.log
+            dist/evidence/*.profile
+            dist/*.build.json
+          retention-days: 14
+          if-no-files-found: error
