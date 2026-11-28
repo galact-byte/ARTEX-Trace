@@ -1,6 +1,6 @@
 # 开发与服务器部署
 
-本文面向需要从源码构建 ARTEX Trace、部署服务器或参与开发的读者。Windows 客户端的下载与日常使用见 [README](../README.md)。本公开仓库目前尚未发布安装包；下文的发行包部署步骤供正式发布后使用，当前请从源码构建。
+本文面向需要从源码构建 ARTEX Trace、部署服务器或参与开发的读者。桌面客户端的下载、安装与日常使用见 [README](../README.md)；可下载的系统与架构以对应 Release 的附件和发行说明为准。下述新增平台说明适用于 v0.5.1，源码 main 可能领先于已发布版本。
 
 ## 获取源码
 
@@ -11,7 +11,7 @@ cd ARTEX-Trace
 
 后端使用 Go，版本要求以 [`go.mod`](../go.mod) 为准；前端使用 Node.js/npm，依赖由 [`web/package-lock.json`](../web/package-lock.json) 锁定。运行 API 侦察脚本需要 Node.js 22.12 或更新版本，以及系统已有的 Chromium、Chrome 或 Edge；在 `skills/api-recon/scripts` 执行 `npm ci` 恢复锁定依赖。Dockerfile 使用 Node.js 22.x。服务器模式还需自行准备 PostgreSQL，桌面发行包则自动管理随包数据库。
 
-仓库的 `install.sh` Docker 选项和 `docker-compose.yml` 仍拉取上游 `autumn27/artex` 镜像，不包含本仓库的独立改动。打包脚本面向 Windows x64／ARM64 客户端，以及 Windows、macOS、Linux 的 x64／ARM64 Web 服务端；实际可下载的包以本仓库 Releases 为准。除 Windows x64 外，其余架构仅完成交叉编译，尚未完成原生运行验证；macOS／Linux 桌面客户端暂未提供。
+仓库的 `install.sh` Docker 选项和 `docker-compose.yml` 仍拉取上游 `autumn27/artex` 镜像，不包含本仓库的独立改动。打包脚本面向 Windows、macOS、Linux 的 x64／ARM64 桌面客户端与 Web 服务端：Windows 桌面为 ZIP，macOS 桌面为包含 `.app` 的 ZIP，Linux 桌面为 Ubuntu 24.04 `.deb`；Web 服务端在 Windows 使用 ZIP，在 macOS／Linux 使用 TAR.GZ。Linux 桌面由包管理器安装依赖和固定路径的 AppArmor 规则，数据写入用户配置目录，不依赖 AppImage 解包运行。macOS 桌面要求 macOS 15，未提供 Apple 开发者签名或公证；Windows ARM64 的随包 PostgreSQL 仍使用官方 x64 版本。
 
 构建流程审计锁定的前端与浏览器采集依赖，结果仅反映检查时的状态。运行 Next.js 开发服务之前仍应按最新公告检查依赖；桌面包使用静态导出页面，不运行 Next.js 服务。
 
@@ -61,7 +61,7 @@ build-windows.bat -version dev-trace -skip-frontend -server
 
 浏览器打开 `http://127.0.0.1:8787`，首次访问时设置管理员密码。服务端包不需要 Go 或 Node.js 才能启动，但专项测试工具仍需按用途准备。上述命令只监听本机；远程访问请按下文配置监听地址与 HTTPS 反向代理。
 
-这些包尚未完成对应系统上的原生运行验证，请先使用独立测试数据库，不要直接连接生产数据。服务端用户数据保存在运行目录内，应由运行账户拥有写入权限；停止服务后再备份或移动目录。
+首次部署或升级时请先使用独立测试数据库，确认配置与任务行为后再迁移日常数据。服务端用户数据保存在运行目录内，应由运行账户拥有写入权限；停止服务后再备份或移动目录。
 
 ## 从源码运行服务器版
 
@@ -152,10 +152,26 @@ NEXT_PUBLIC_MOCK=1 npm run dev
 
 模拟模式不代表真实目标或模型调用的测试结果。
 
+## 维护者：托管 CI 发行校验
+
+正式标签由 `.github/workflows/release.yml` 在 GitHub 托管运行器上构建：依赖检查、六平台原生测试、Ubuntu 双架构独立安装验收和更新界面检查通过后，只创建草稿 Release，不自动公开。已发布的标签与附件不应替换；修正版使用新版本号。
+
+`release-verification-evidence` 是同次运行保存的小型校验证据，包含 `SHA256SUMS` 和 12 份构建回执，不包含安装包。公开前，在干净的 `main` 工作区核对已拉取的附注标签、对应 CI、发行说明及截图，再在 Bash 中运行只读预检（将 `RUN_ID` 替换为该标签的实际 CI 编号）：
+
+```sh
+python -B scripts/publish_hosted_release.py \
+  --tag v0.5.1 --run-id RUN_ID \
+  --evidence ../release-evidence/v0.5.1 --preflight
+```
+
+脚本只下载上述小型证据，核对来源提交、原生构建身份、必需作业与步骤，以及草稿中 12 个包和校验清单的 GitHub SHA-256 元数据。不下载或重新打包成品，也不会修改旧 Release。证据目录须位于源码工作区之外。
+
+预检不能代替人工核图和发布批准。确认验收与批准完成后，使用同一命令将 `--preflight` 改为 `--publish`，才会公开已核对的草稿；公开前再次检查标签、CI 状态与附件，公开后回读正文和附件。省略这两个参数时仍为只读预检。若写操作发生网络错误，先检查远端状态，不要盲目重复发布。
+
 ## 升级与数据
 
 「系统配置 → 版本与更新」从本仓库 Releases 检查最新正式版，展示发行说明，并提供与当前交付类型、服务器系统和架构匹配的已发布附件。此功能只查询版本信息，不会自动替换程序或重启；检查失败时可以直接访问发行页面。
 
-源码部署请在备份数据库、配置和 Skills 后拉取本仓库代码，重新构建并重启；Windows 客户端按 [README 的迁移步骤](../README.md#升级与备份)操作。Docker 部署应重新构建镜像，不在容器内替换程序。
+源码部署请在备份数据库、配置和 Skills 后拉取本仓库代码，重新构建并重启；桌面客户端按 [README 的迁移步骤](../README.md#升级与备份)操作。Docker 部署应重新构建镜像，不在容器内替换程序。
 
 PostgreSQL 不同大版本之间不能直接复制数据目录，需要按数据库升级或逻辑迁移方式处理。程序启动时的表结构迁移不能替代 PostgreSQL 大版本迁移，也不能替代升级前备份。

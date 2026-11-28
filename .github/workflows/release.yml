@@ -59,6 +59,18 @@ jobs:
           python3 -B scripts/collect_release_packages.py --source artifacts --destination dist --version "$RELEASE_VERSION" --revision "$GITHUB_SHA"
           (cd dist && sha256sum --check SHA256SUMS)
           test -s "releases/${RELEASE_VERSION}.md"
+      - name: Preserve metadata-only publication evidence
+        run: |
+          mkdir release-evidence
+          cp dist/SHA256SUMS release-evidence/
+          cp artifacts/*-packages/*.build.json release-evidence/
+          test "$(find release-evidence -maxdepth 1 -type f | wc -l)" -eq 13
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-verification-evidence
+          path: release-evidence/
+          if-no-files-found: error
+          retention-days: 14
       - name: Create verified draft without replacing an existing release
         env:
           GH_TOKEN: ${{ github.token }}

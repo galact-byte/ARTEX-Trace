@@ -4,7 +4,7 @@
 
 ## 模块分工
 
-ARTEX Trace 使用 Go 后端、Next.js 前端和 PostgreSQL，Agent 能力由 [norma](https://github.com/Autumn-27/norma) SDK 提供。发行包将前端静态导出后内嵌到 Go 程序中；Windows 桌面版再由 WebView2 显示页面。
+ARTEX Trace 使用 Go 后端、Next.js 前端和 PostgreSQL，Agent 能力由 [norma](https://github.com/Autumn-27/norma) SDK 提供。发行包将前端静态导出后内嵌到 Go 程序中；桌面版由 Wails 调用各平台 WebView 显示页面，Windows 使用随包 WebView2，macOS 使用系统 WebKit，Ubuntu 使用包管理器安装的 WebKitGTK。
 
 | 模块 | 职责 |
 | --- | --- |
@@ -13,7 +13,10 @@ ARTEX Trace 使用 Go 后端、Next.js 前端和 PostgreSQL，Agent 能力由 [n
 | `agent` | 目标分解、规划、执行和人在环路对话。 |
 | `db` | 资产、探索过程、用量与配置的持久化。 |
 | `internal/backend` | 桌面版和服务器版共用的后端启动与关闭流程。 |
-| `internal/portablepg` | Windows 随包数据库的初始化、启动与关闭。 |
+| `internal/portablepg` | Windows、macOS 和 Linux 随包数据库的初始化、启动与关闭。 |
+| `internal/desktop` | 桌面资源定位，以及应用包／系统安装版的用户可写资源准备。 |
+
+Windows 便携客户端将数据保存在软件目录；macOS `.app` 与 Ubuntu 安装版区分程序资源目录和用户可写目录，配置、数据库和用户技能写入 `os.UserConfigDir()` 下的 `ARTEXTrace`，不写入应用包或 `/opt/artex-trace`。Ubuntu 安装包只为固定可执行路径管理专属 AppArmor 用户命名空间规则，卸载撤销规则但保留用户数据。
 
 ## 资产图与探索图
 

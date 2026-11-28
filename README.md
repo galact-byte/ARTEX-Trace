@@ -16,7 +16,7 @@
   <a href="LICENSE">开源协议</a>
 </p>
 
-ARTEX Trace 基于原作者 ARTEX 0.3.15 独立维护，提供 Windows 桌面客户端与 Web 服务端。接入自己的模型服务后，可以创建测试任务、查看执行进展，在需要时审批工具调用、暂停任务或介入对话。
+ARTEX Trace 基于原作者 ARTEX 0.3.15 独立维护，提供桌面客户端与 Web 服务端。接入自己的模型服务后，可以创建测试任务、查看执行进展，在需要时审批工具调用、暂停任务或介入对话。
 
 > 仅供学习、源码研究与本地隔离环境中的技术验证。使用前请阅读[许可与免责声明](#许可与免责声明)。
 
@@ -47,22 +47,36 @@ Token 预算控制模型用量，不等同于费用封顶；异常中断的请�
 
 前往 [Releases](https://github.com/galact-byte/ARTEX-Trace/releases)，在对应版本的 **Assets** 中下载。普通本机使用选择桌面客户端；需要通过浏览器访问时选择 Web 服务端。
 
-- **Windows 桌面客户端**：选择名称中带 `desktop-windows-amd64` 的 ZIP 包。自带 PostgreSQL 与 WebView2，完整解压后双击使用。
+- **Windows 桌面客户端**：x64 选择 `desktop-windows-amd64.zip`，ARM64 选择 `desktop-windows-arm64.zip`。自带 PostgreSQL 与 WebView2，完整解压后双击使用。
+- **macOS 桌面客户端（预览）**：选择 `desktop-darwin-amd64.zip` 或 `desktop-darwin-arm64.zip`，解压后打开 `ARTEX Trace.app`。要求 macOS 15 或更新版本；目前未提供 Apple 开发者签名或公证，下载后可能被系统安全检查阻止。
+- **Ubuntu 桌面客户端**：Ubuntu 24.04 x64 选择 `desktop-linux-amd64.deb`，ARM64 选择 `desktop-linux-arm64.deb`，按下方[安装说明](#ubuntu-桌面安装与卸载)使用系统包管理器安装。不承诺其他发行版兼容。
 - **Web 服务端**：选择名称中带 `web` 的对应系统与架构包。连接外部 PostgreSQL，通过浏览器使用管理员密码登录；配置方法见[部署文档](docs/development.md)。
 
-桌面客户端已在 **Windows 11 x64** 上验证。其他平台的可用包与验证范围，请查看对应版本的发行说明。源码 `main` 可能包含尚未发布的功能。
+新增的 macOS、Ubuntu 和 Windows ARM64 桌面说明适用于 v0.5.1。正式发布前，请以现有 Release 的附件清单与发行说明为准；源码 `main` 可能包含尚未发布的功能。Windows 桌面验证范围为 Windows 11；ARM64 包中的 PostgreSQL 仍为 x64，依赖 Windows 11 ARM64 的 x64 应用兼容能力。
 
 ### 启动桌面客户端
 
-1. 完整解压到有写入权限的目录，不要在压缩包内运行。
-2. 双击 `artex.exe`，等待启动完成后进入工作台，无需设置登录密码。
+1. Windows 完整解压到有写入权限的目录，macOS 解压应用包，Ubuntu 按下方说明安装；不要在压缩包内运行。
+2. Windows 双击 `artex.exe`，macOS 打开 `ARTEX Trace.app`，Ubuntu 从应用菜单打开 ARTEX Trace。等待启动完成后进入工作台，无需设置登录密码。
 3. 打开「LLM 配置」，填写模型服务地址、模型名称与 API Key，测试连接并设为激活。
 4. 在「任务」中点击「新建任务」，填写本地测试对象与目标，按需设置 Token 预算后启动。
 5. 在任务详情查看执行进展、发现和待审批操作；需要中断时暂停或取消任务。
 
-启动客户端无需另装 Go、Node.js、PostgreSQL 或 WebView2。调用在线模型仍需联网并使用自己的 API Key，费用由模型服务商收取。
+启动客户端无需另装 Go、Node.js 或 PostgreSQL。Windows 包自带 WebView2；Ubuntu 由系统包管理器安装图形运行依赖。调用在线模型仍需联网并使用自己的 API Key，费用由模型服务商收取。
 
-数据保存在软件目录中。关闭窗口会停止后台任务并关闭数据库，重新打开后保留已有数据；程序运行时不要移动或删除软件目录。客户端不提供云账号、云备份或跨设备同步。
+Windows 的数据保存在软件目录中；macOS 应用包的数据保存在 `~/Library/Application Support/ARTEXTrace`；Ubuntu 安装版通常保存在 `~/.config/ARTEXTrace`，设置过 `XDG_CONFIG_HOME` 时使用该配置目录下的 `ARTEXTrace`。关闭窗口会停止后台任务并关闭数据库，重新打开后保留已有数据。程序运行时不要移动或删除数据目录。客户端不提供云账号、云备份或跨设备同步。
+
+### Ubuntu 桌面安装与卸载
+
+在下载目录运行以下命令，ARM64 用户将文件名中的 `amd64` 改为 `arm64`，其他版本使用实际下载的文件名：
+
+```sh
+sudo apt install ./artex-v0.5.1-desktop-linux-amd64.deb
+```
+
+安装需要管理员授权，自动安装运行依赖，并为固定路径 `/opt/artex-trace/artex` 注册专属 AppArmor 用户命名空间规则。不关闭全局防护或 WebKit 沙箱，也无需手写安全配置。安装后请以普通用户从应用菜单启动，不要使用 `sudo` 运行客户端。安装目录须由 root 拥有且不允许其他用户写入；若安装提示目录权限不安全，请联系系统管理员核对，不要通过关闭检查或沙箱绕过错误。
+
+升级前关闭客户端，备份上述用户数据目录，再用同一命令安装新版 `.deb`。卸载使用 `sudo apt remove artex-trace`；如需清除系统中保留的安装配置，使用 `sudo apt purge artex-trace`。两者都会撤销已加载的专属规则，但不会删除用户目录中的配置或数据库。
 
 ## 使用前须知
 
@@ -77,6 +91,8 @@ Token 预算控制模型用量，不等同于费用封顶；异常中断的请�
 
 检查更新不会自动替换程序、数据库或运行时。历史版本请直接从本仓库 Releases 手动下载升级。
 
+Windows 便携客户端按以下步骤迁移；macOS 应用包升级前备份上述用户数据目录，再替换应用包；Ubuntu 安装版按上方说明通过包管理器升级。
+
 1. 关闭程序，备份整个旧软件目录。
 2. 将新版本完整解压到另一个目录，保留旧目录用于回退。
 3. 若新旧版本使用相同 PostgreSQL 大版本，将备份中的 `data`、`jwt.key`（如有）、自定义 `config.json`（如有）迁入新目录。自定义 Skills 按需合并，不要直接覆盖新版内置 Skills。
@@ -84,7 +100,7 @@ Token 预算控制模型用量，不等同于费用封顶；异常中断的请�
 
 **不同 PostgreSQL 大版本之间不能直接复制数据库目录。** 外部数据库或其他分支的数据，应使用 PostgreSQL 逻辑导出、导入方式迁移。
 
-发布页的 `SHA256SUMS` 可用于核对下载文件是否完整。不要将包含数据库、配置或 API Key 的软件目录作为安装包转发。
+发布页的 `SHA256SUMS` 可用于核对下载文件是否完整。不要将包含数据库、配置或 API Key 的软件目录或用户数据目录作为安装包转发。
 
 ## 源码与部署
 
