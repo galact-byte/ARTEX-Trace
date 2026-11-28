@@ -48,6 +48,9 @@ def port_free(port):
 def occupy_origin(port):
     blocker = socket.socket()
     try:
+        if sys.platform != "win32":
+            # Reuse closed TCP state, not a live listener or Windows socket.
+            blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         blocker.bind(("127.0.0.1", port))
         blocker.listen()
     except OSError:
