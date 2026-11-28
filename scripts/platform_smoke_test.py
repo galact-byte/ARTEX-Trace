@@ -101,6 +101,22 @@ class SmokeEvidenceTests(unittest.TestCase):
             self.assertEqual(evidence.read_bytes(), b"preserve file")
 
 
+@unittest.skipUnless(sys.platform == "linux", "Linux visual capture")
+class LinuxCaptureReadinessTests(unittest.TestCase):
+    def test_blank_window_does_not_pass_when_capture_budget_expires(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(
+            smoke, "run"
+        ), mock.patch.object(
+            subprocess, "run", return_value=subprocess.CompletedProcess([], 2)
+        ), mock.patch.object(
+            smoke.time, "monotonic", side_effect=[0, 0, 16]
+        ), mock.patch.object(smoke.time, "sleep"), mock.patch.dict(
+            smoke.os.environ, {"ARTEX_CAPTURE_CHECK": "/fixture/capture-check"}
+        ):
+            with self.assertRaisesRegex(TimeoutError, "blank"):
+                smoke.capture(pathlib.Path(temp) / "blank.png")
+
+
 @unittest.skipUnless(sys.platform == "win32", "Windows window capture")
 class WindowCaptureTests(unittest.TestCase):
     def test_capture_requires_target_process_instead_of_capturing_desktop(self):
