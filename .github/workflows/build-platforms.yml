@@ -14,7 +14,7 @@ on:
       phase:
         description: Validation phase
         type: choice
-        options: [contracts, update-check, update-ui, verify-runtime, full]
+        options: [contracts, capture-check, update-check, update-ui, verify-runtime, full]
         default: full
 
 permissions:
@@ -66,6 +66,18 @@ jobs:
       - name: Packaging and lifecycle script contracts
         if: ${{ !cancelled() }}
         run: python3 -B -m unittest discover -s scripts -p '*_test.py' -v
+
+  capture-check:
+    if: inputs.phase == 'capture-check'
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Verify bounded target-window capture on native ARM64
+        run: python -B -m unittest discover -s scripts -p platform_smoke_test.py -v
 
   update-check:
     if: inputs.phase == 'update-check'
@@ -145,8 +157,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk
-          fc-match -f '%{family}\n%{lang}\n' 'sans:lang=zh'
-          fc-match -f '%{lang}' 'sans:lang=zh' | grep -q 'zh'
+          fc-match -f '%{family}\n%{lang}\n' 'sans-serif:lang=zh-cn'
+          languages="$(fc-match -f '%{lang}' 'sans-serif:lang=zh-cn')"
+          printf '%s\n' "$languages" | grep -Eq '(^|\|)zh-cn(\||$)'
       - name: Render update states using installed Chromium and simulated API
         run: |
           export CHROMIUM_PATH="$(command -v google-chrome-stable || command -v google-chrome || command -v chromium)"

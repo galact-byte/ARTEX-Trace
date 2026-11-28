@@ -116,6 +116,15 @@ try {
       assert.equal(geometry.outside, false, `${scenario.name}: controls escape card`);
       assert.equal(geometry.theme, scenario.theme ?? "light");
       await page.$eval("#version-update", (card) => card.scrollIntoView({ block: "start" }));
+      await page.evaluate(() => document.fonts.ready);
+      const cdp = await page.target().createCDPSession();
+      await cdp.send("DOM.enable");
+      await cdp.send("CSS.enable");
+      const { root } = await cdp.send("DOM.getDocument");
+      const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#version-update button" });
+      const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
+      assert(fonts.some((font) => /Noto.*CJK/.test(font.familyName) && font.glyphCount > 0), `${scenario.name}: Chinese text did not use the installed CJK font: ${JSON.stringify(fonts)}`);
+      await cdp.detach();
       await page.screenshot({ path: path.join(evidence, `${scenario.name}.png`) });
       if (scenario.name === "desktop-1440-light") {
         fixture = { ...base, error: "模拟检查失败" };
@@ -136,7 +145,7 @@ try {
       }
       assert.deepEqual(errors, [], `${scenario.name}: browser errors`);
       assert(requests.every((item) => item.method === "GET" && !/apply|rollback/.test(item.path)));
-      results.push({ name: scenario.name, passed: true, geometry, requests });
+      results.push({ name: scenario.name, passed: true, geometry, fonts, requests });
       console.log(`PASS ${scenario.name}`);
     } catch (error) {
       await page.screenshot({ path: path.join(evidence, `${scenario.name}-failure.png`) });
