@@ -37,7 +37,7 @@ def collect(source, destination, version, revision):
             expected = set()
             for delivery in ("desktop", "web"):
                 name = package_name(version, delivery, system, arch)
-                extension = ".zip" if system == "windows" or (system == "darwin" and delivery == "desktop") else ".AppImage" if delivery == "desktop" else ".tar.gz"
+                extension = ".zip" if system == "windows" or (system == "darwin" and delivery == "desktop") else ".deb" if delivery == "desktop" else ".tar.gz"
                 package = directory / (name + extension)
                 receipt_path = directory / (name + ".build.json")
                 allowed.update((package, receipt_path))

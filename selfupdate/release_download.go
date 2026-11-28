@@ -18,7 +18,7 @@ func ReleaseDownload(rel *Release, delivery, goos, goarch string) (Asset, bool) 
 	case "linux":
 		extension = ".tar.gz"
 		if delivery == "desktop" {
-			extension = ".AppImage"
+			extension = ".deb"
 		}
 	default:
 		return Asset{}, false

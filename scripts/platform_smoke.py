@@ -152,9 +152,6 @@ def desktop(receipt, evidence):
         if attempt == 2:
             blocker = occupy_origin(origin)
         command = [str(binary)]
-        if sys.platform == "linux":
-            command.append("--appimage-extract-and-run")
-            env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
         command += ["-data", str(data)]
         started = time.monotonic()
         with (evidence / f"desktop-{attempt}.log").open("wb") as log:

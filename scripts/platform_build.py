@@ -13,6 +13,8 @@ import sys
 import tarfile
 import zipfile
 
+from linux_deb import build_deb
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -182,32 +184,9 @@ def build(args):
             run("ditto", "-c", "-k", "--keepParent", app, archive)
             receipt["desktop_path"] = str(executable / "artex")
         elif system == "linux" and kind == "desktop":
-            icon = work / "artex.png"
-            shutil.copy2(ROOT / "web/src/app/icon.png", icon)
-            desktop = work / "artex.desktop"
-            desktop.write_text("[Desktop Entry]\nType=Application\nName=ARTEX Trace\nExec=artex\nIcon=artex\nCategories=Development;\n", encoding="utf-8")
-            image_build = work / "appimage-build"
-            image_output = work / "bootstrap-output"
-            image_output.mkdir()
-            run("wails3", "generate", "appimage", "-binary", stage / "artex", "-icon", icon, "-desktopfile", desktop, "-builddir", image_build, "-outputdir", image_output, env=dict(env, APPIMAGE_EXTRACT_AND_RUN="1"))
-            image_arch = {"amd64": "x86_64", "arm64": "aarch64"}[args.arch]
-            appdir = image_build / ("artex-" + image_arch + ".AppDir")
-            for path in stage.iterdir():
-                if path.name == "artex":
-                    continue
-                target = appdir / "usr/share/artex" / path.name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if path.is_dir():
-                    shutil.copytree(path, target, symlinks=True)
-                else:
-                    shutil.copy2(path, target)
-            appdir.rename(work / "final.AppDir")
-            appdir = work / "final.AppDir"
-            archive = dist / (name + ".AppImage")
-            if archive.exists():
-                raise ValueError("Refusing to overwrite existing AppImage")
-            run(image_build / ("linuxdeploy-" + image_arch + ".AppImage"), "--appimage-extract-and-run", "--appdir", appdir, "--output", "appimage", cwd=work, env=dict(env, APPIMAGE_EXTRACT_AND_RUN="1", OUTPUT=str(archive), ARCH=image_arch, NO_STRIP="1"))
-            receipt["desktop_path"] = str(archive)
+            archive = dist / (name + ".deb")
+            build_deb(stage, archive, args.version, args.arch, ROOT / "web/src/app/icon.png")
+            receipt["desktop_path"] = "/opt/artex-trace/artex"
         else:
             archive = dist / (name + ".tar.gz")
             archive_tree(stage, archive, name)
