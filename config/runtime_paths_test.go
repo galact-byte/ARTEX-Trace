@@ -12,6 +12,8 @@ func TestRuntimeDirectories(t *testing.T) {
 	}{
 		{"portable Windows", "windows", "/portable/artex.exe", "/user/config", "", "/portable", "/portable"},
 		{"portable Linux server", "linux", "/portable/artex", "/user/config", "", "/portable", "/portable"},
+		{"installed Ubuntu desktop", "linux", "/opt/artex-trace/artex", "/user/.config", "", "/user/.config/ARTEXTrace", "/opt/artex-trace"},
+		{"installed Ubuntu desktop ignores unrelated AppImage environment", "linux", "/opt/artex-trace/artex", "/user/用户配置", "/tmp/other.AppDir", "/user/用户配置/ARTEXTrace", "/opt/artex-trace"},
 		{"macOS bundle", "darwin", "/Applications/ARTEX Trace.app/Contents/MacOS/artex", "/user/Library/Application Support", "", "/user/Library/Application Support/ARTEXTrace", "/Applications/ARTEX Trace.app/Contents/Resources"},
 		{"Linux AppImage", "linux", "/tmp/artex.AppDir/usr/bin/artex", "/user/.config", "/tmp/artex.AppDir", "/user/.config/ARTEXTrace", "/tmp/artex.AppDir/usr/share/artex"},
 		{"ignore unrelated AppImage environment", "linux", "/portable/artex", "/user/.config", "/tmp/other.AppDir", "/portable", "/portable"},
@@ -23,6 +25,13 @@ func TestRuntimeDirectories(t *testing.T) {
 				t.Fatalf("base=%q resources=%q error=%v; want %q %q", base, resources, err, path(tc.base), path(tc.resources))
 			}
 		})
+	}
+}
+
+func TestInstalledDesktopRejectsMissingUserDirectory(t *testing.T) {
+	base, resources, err := runtimeDirectories("linux", filepath.FromSlash("/opt/artex-trace/artex"), "", "")
+	if err == nil || base != "" || resources != filepath.FromSlash("/opt/artex-trace") {
+		t.Fatalf("installed desktop must not write to system directories: base=%q resources=%q err=%v", base, resources, err)
 	}
 }
 
