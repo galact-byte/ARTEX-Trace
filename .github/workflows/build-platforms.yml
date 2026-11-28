@@ -154,14 +154,19 @@ jobs:
 
   capture-check:
     if: inputs.phase == 'capture-check'
-    runs-on: windows-11-arm
+    strategy:
+      max-parallel: 2
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Verify bounded target-window capture on native ARM64
+      - name: Verify bounded target-window capture on native Windows
         run: python -B -m unittest discover -s scripts -p platform_smoke_test.py -v
 
   update-check:

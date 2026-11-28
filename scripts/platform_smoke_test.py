@@ -159,7 +159,12 @@ class WindowCaptureTests(unittest.TestCase):
                     time.sleep(0.05)
                 self.assertTrue(ready.exists(), "Capture fixture did not start")
                 destination = pathlib.Path(temp) / "capture.png"
-                smoke.capture(destination, process_id=process.pid)
+                # Runtime compilation must not consume the bounded capture budget.
+                with mock.patch.dict(smoke.os.environ, {"PATH": str(pathlib.Path(temp))}):
+                    try:
+                        smoke.capture(destination, process_id=process.pid)
+                    except (FileNotFoundError, subprocess.TimeoutExpired) as error:
+                        self.fail(f"Target-window capture still needs an external compiler/runtime: {error}")
                 data = destination.read_bytes()
                 self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
                 width, height = struct.unpack(">II", data[16:24])
