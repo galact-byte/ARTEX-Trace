@@ -91,6 +91,11 @@ INSERT INTO activity(
 		t.Fatal(err)
 	}
 	if _, err := d.Exec(`
+INSERT INTO activity(exploration_id, worker, kind, summary, created_at)
+VALUES ($1,'system','system','latest persisted progress',$2)`, task.ExplorationID, latestAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`
 INSERT INTO exploration_nodes(exploration_id, kind, payload, state)
 VALUES ($1,'goal','{}','met'), ($1,'goal','{}','open')`, task.ExplorationID); err != nil {
 		t.Fatal(err)
@@ -110,6 +115,9 @@ VALUES ($1,'goal','{}','met'), ($1,'goal','{}','open')`, task.ExplorationID); er
 	}
 	if metrics.LastActivity != latestAt.Unix() {
 		t.Fatalf("last activity=%d, want %d", metrics.LastActivity, latestAt.Unix())
+	}
+	if metrics.LastProgress == nil || metrics.LastProgress.Summary != "latest persisted progress" || metrics.LastProgress.Worker != "system" || !metrics.LastProgress.CreatedAt.Equal(latestAt) {
+		t.Fatalf("latest activity with tied timestamps was not preserved: %+v", metrics.LastProgress)
 	}
 	if metrics.Goals.Total != 2 || metrics.Goals.Met != 1 {
 		t.Fatalf("unexpected goal metrics: %+v", metrics.Goals)

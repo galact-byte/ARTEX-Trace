@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/config"
+	"github.com/Autumn-27/artex/internal/backend"
 	"github.com/Autumn-27/artex/selfupdate"
 	"github.com/Autumn-27/artex/server"
 )
@@ -52,15 +52,19 @@ func main() {
 
 func run() int {
 	var (
-		addr    = flag.String("addr", ":8787", "HTTP listen address")
-		dataDir = flag.String("data", filepath.Join(config.BaseDir(), "data"), "data directory for SQLite stores (default: data/ next to the executable)")
-		proxy   = flag.String("proxy", "127.0.0.1:8788", "traffic recording proxy address (empty to disable)")
+		addr       = flag.String("addr", ":8787", "HTTP listen address")
+		dataDir    = flag.String("data", filepath.Join(config.BaseDir(), "data"), "data directory for SQLite stores (default: data/ next to the executable)")
+		proxy      = flag.String("proxy", "127.0.0.1:8788", "traffic recording proxy address (empty to disable)")
+		serverOnly = flag.Bool("server", false, "run the HTTP server without a desktop window")
 	)
 	flag.Parse()
 
 	// hand the build version to the server package so GET /api/health can report it
 	// to the frontend top bar.
 	server.BuildVersion = version
+	if desktopBuild && !*serverOnly {
+		return runDesktop(*dataDir, *proxy)
+	}
 
 	printBanner(*addr)
 
@@ -95,12 +99,6 @@ func run() int {
 	ctx, shutdown := shutdownContext(sigCtx)
 	defer shutdown(agent.AbortShutdown)
 
-	mgr, err := server.NewManager(*dataDir, *proxy)
-	if err != nil {
-		log.Fatalf("open stores: %v", err)
-	}
-	defer mgr.Close()
-
 	// Surviving this long means a freshly swapped-in build actually works, so drop
 	// the upgrade marker and stop counting attempts. Until it fires, every boot
 	// increments the count and a build that keeps dying gets rolled back.
@@ -112,19 +110,14 @@ func run() int {
 		skillDir = abs
 	}
 	log.Printf("[config] skill 目录: %s", skillDir)
-	srv := server.New(ctx, mgr, skillDir, *dataDir, config.BaseDir())
-	httpSrv := &http.Server{
-		Addr:              *addr,
-		Handler:           srv.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
+	run, err := backend.Start(ctx, backend.Options{
+		Address: *addr, DataDir: *dataDir, Proxy: *proxy,
+		SkillDir: skillDir, KeyDir: config.BaseDir(),
+	})
+	if err != nil {
+		log.Printf("startup failed: %v", err)
+		return 1
 	}
-
-	go func() {
-		log.Printf("ARTEX %s backend listening on %s (data=%s, workers=%d)", version, *addr, *dataDir, mgr.Workers())
-		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("serve: %v", err)
-		}
-	}()
 
 	// Two ways out: a signal (normal stop → exit 0, the start script stops looping)
 	// or a staged update / rollback (→ exit 75, the script relaunches us and the
@@ -134,13 +127,20 @@ func run() int {
 	case <-ctx.Done():
 	case <-server.RestartRequested():
 		code = selfupdate.ExitRestart
-		shutdown(agent.AbortShutdown)
+	case err := <-run.Errors:
+		if err != nil {
+			log.Printf("serve: %v", err)
+			code = 1
+		}
 	}
 
 	log.Println("shutting down...")
+	shutdown(agent.AbortShutdown)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = httpSrv.Shutdown(shutdownCtx)
+	if err := run.Close(shutdownCtx); err != nil {
+		log.Printf("shutdown: %v", err)
+	}
 	return code
 }
 

@@ -48,6 +48,7 @@ import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-ed
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
+import { TaskProgress } from "@/components/task-progress";
 import { TaskTemplateControls } from "@/components/task-template-controls";
 import {
   AlertDialog,
@@ -940,8 +941,6 @@ export default function TasksPage() {
                       onSort={sortTasksBy}
                     />
                     <TableHead>名称</TableHead>
-                    <TableHead>描述</TableHead>
-                    <TableHead>目标</TableHead>
                     <SortableTaskHead
                       field="status"
                       label="状态"
@@ -949,6 +948,8 @@ export default function TasksPage() {
                       direction={sortDirection}
                       onSort={sortTasksBy}
                     />
+                    <TableHead>描述</TableHead>
+                    <TableHead>目标</TableHead>
                     <TableHead className="text-center">目标进度</TableHead>
                     <TableHead className="text-center" title="严重 / 高 / 中 / 低">
                       漏洞 <span className="text-muted-foreground font-normal">严/高/中/低</span>
@@ -1195,6 +1196,10 @@ const TaskRow = React.memo(function TaskRow({
           {task.active && <StarIcon className="size-4 shrink-0 fill-amber-400 text-amber-400" />}
           {taskIsPinned(task) && <PinIcon className="text-primary size-4 shrink-0" aria-label="已置顶" />}
         </div>
+        <TaskProgress task={task} pendingApprovals={0} compact />
+      </TableCell>
+      <TableCell>
+        <StatusBadge domain="task" value={task.status} dot />
       </TableCell>
       <TableCell className="text-muted-foreground max-w-40">
         <Link
@@ -1207,9 +1212,6 @@ const TaskRow = React.memo(function TaskRow({
       </TableCell>
       <TableCell className="text-muted-foreground max-w-40 truncate" title={task.goal}>
         {task.goal}
-      </TableCell>
-      <TableCell>
-        <StatusBadge domain="task" value={task.status} dot />
       </TableCell>
       <TableCell className="text-muted-foreground text-center text-xs tabular-nums">
         {typeof task.goals_total === "number" && task.goals_total > 0 ? (

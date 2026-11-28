@@ -1301,6 +1301,7 @@ type FindingSeverityCounts struct{ Critical, High, Medium, Low int }
 type TaskListMetrics struct {
 	Tokens         TokenUsage
 	LastActivity   int64
+	LastProgress   *Activity
 	Goals          GoalCounts
 	RunningIntents int                   // kind='intent' 且 state='running' 的条数，即运行中 Worker 数
 	Findings       FindingSeverityCounts // findings 表里该任务的漏洞数（按严重度分档）
@@ -1316,7 +1317,12 @@ func (d *DB) TaskListMetricsAll() (map[int64]TaskListMetrics, error) {
 		       COALESCE(token_metrics.output_tokens,0),
 		       COALESCE(token_metrics.cache_read_tokens,0),
 		       COALESCE(token_metrics.cache_write_tokens,0),
-		       COALESCE(latest_activity.created_at,0),
+		       COALESCE(EXTRACT(EPOCH FROM latest_activity.created_at)::bigint,0),
+		       COALESCE(latest_activity.id,0),
+		       COALESCE(latest_activity.worker,''),
+		       COALESCE(latest_activity.kind,''),
+		       COALESCE(latest_activity.summary,''),
+		       latest_activity.created_at,
 		       COALESCE(goal_metrics.total,0),
 		       COALESCE(goal_metrics.met,0),
 		       COALESCE(intent_metrics.running,0),
@@ -1334,10 +1340,10 @@ func (d *DB) TaskListMetricsAll() (map[int64]TaskListMetrics, error) {
 			WHERE exploration_id=task.exploration_id AND kind='result'
 		) token_metrics ON true
 		LEFT JOIN LATERAL (
-			SELECT EXTRACT(EPOCH FROM created_at)::bigint AS created_at
+			SELECT id, worker, kind, summary, created_at
 			FROM activity
 			WHERE exploration_id=task.exploration_id
-			ORDER BY created_at DESC
+			ORDER BY created_at DESC, id DESC
 			LIMIT 1
 		) latest_activity ON true
 		LEFT JOIN LATERAL (
@@ -1368,6 +1374,8 @@ func (d *DB) TaskListMetricsAll() (map[int64]TaskListMetrics, error) {
 	for rows.Next() {
 		var explorationID int64
 		var metrics TaskListMetrics
+		var latest Activity
+		var latestAt sql.NullTime
 		if err := rows.Scan(
 			&explorationID,
 			&metrics.Tokens.InputTokens,
@@ -1375,6 +1383,11 @@ func (d *DB) TaskListMetricsAll() (map[int64]TaskListMetrics, error) {
 			&metrics.Tokens.CacheReadTokens,
 			&metrics.Tokens.CacheWriteTokens,
 			&metrics.LastActivity,
+			&latest.ID,
+			&latest.Worker,
+			&latest.Kind,
+			&latest.Summary,
+			&latestAt,
 			&metrics.Goals.Total,
 			&metrics.Goals.Met,
 			&metrics.RunningIntents,
@@ -1384,6 +1397,10 @@ func (d *DB) TaskListMetricsAll() (map[int64]TaskListMetrics, error) {
 			&metrics.Findings.Low,
 		); err != nil {
 			return nil, err
+		}
+		if latestAt.Valid {
+			latest.CreatedAt = latestAt.Time
+			metrics.LastProgress = &latest
 		}
 		out[explorationID] = metrics
 	}

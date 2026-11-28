@@ -31,6 +31,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/fileops"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
@@ -1295,7 +1296,7 @@ func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID i
 	}
 	for _, move := range planned {
 		source, staged := move.source, move.staged
-		if err := os.Rename(source, staged); err != nil {
+		if err := fileops.Rename(source, staged); err != nil {
 			return stageDir, moves, fmt.Errorf("移出历史流量目录 %s: %w", source, err)
 		}
 		moves = append(moves, stagedTrafficPath{source: source, staged: staged})
@@ -1336,7 +1337,7 @@ func restoreTrees(stageDir string, moves []stagedTrafficPath) error {
 			errs = append(errs, fmt.Errorf("inspect restore destination %s: %w", move.source, err))
 			continue
 		}
-		if err := os.Rename(move.staged, move.source); err != nil {
+		if err := fileops.Rename(move.staged, move.source); err != nil {
 			errs = append(errs, fmt.Errorf("restore %s: %w", move.source, err))
 		}
 	}

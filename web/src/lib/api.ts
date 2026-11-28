@@ -3,6 +3,7 @@
 // a few fields the backend serializes differently (e.g. created_at as a unix int)
 // are passed through and formatted at the call site.
 
+import { auth } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
@@ -106,9 +107,10 @@ import type {
   WorkspaceListing,
 } from "@/lib/types";
 
+import type { TaskTokenBudget } from "@/lib/types";
+
 function getToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem("artex_token");
+  return auth.getToken();
 }
 
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
@@ -123,9 +125,11 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
   if (r.status === 401) {
+    if (auth.isDesktop()) {
+      throw new Error("本地会话已失效，请关闭并重新打开客户端");
+    }
     if (typeof window !== "undefined") {
-      localStorage.removeItem("artex_token");
-      document.cookie = "artex_token=; path=/; max-age=0";
+      auth.clearToken();
       window.location.href = "/login";
     }
     throw new Error("未授权");
@@ -233,6 +237,9 @@ function interceptPageQuery(page: number, size: number, filter: InterceptApprova
 }
 
 export const api = {
+  taskTokenBudget: (id: string) => http<TaskTokenBudget>(`/tasks/${encodeURIComponent(id)}/budget`),
+  updateTaskTokenBudget: (id: string, limit: number) => http<TaskTokenBudget>(`/tasks/${encodeURIComponent(id)}/budget`, {method: "PUT", body: JSON.stringify({limit})}),
+  reconcileTaskTokenBudget: (id: string) => http<TaskTokenBudget>(`/tasks/${encodeURIComponent(id)}/budget/reconcile`, {method: "POST", body: JSON.stringify({acknowledge: true})}),
   // 后端应用版本号（release 时由 ldflags 注入，默认 "dev"）。
   health: () => get<{ ok: boolean; service: string; version: string }>("/health"),
 

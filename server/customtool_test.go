@@ -6,7 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -75,18 +78,63 @@ func TestEnsureSchema(t *testing.T) {
 }
 
 func TestShellQuote(t *testing.T) {
-	if got := shellQuote("a'b"); got != `'a'\''b'` {
-		t.Fatalf("shellQuote(a'b) = %q", got)
+	want := `'a'\''b'`
+	if runtime.GOOS == "windows" {
+		want = `'a''b'`
+	}
+	if got := shellQuote("a'b"); got != want {
+		t.Fatalf("shellQuote(a'b) = %q, want %q", got, want)
+	}
+}
+
+func TestRunCommandToolPreservesLiteralParameter(t *testing.T) {
+	command := "printf '%s' {value}"
+	if runtime.GOOS == "windows" {
+		command = "Write-Output {value}"
+	}
+	spec, _ := json.Marshal(commandExec{Command: command})
+	for _, value := range []string{"plain ! & text", "O'Reilly & (keep)!; $env:PATH", "first\nsecond's line"} {
+		t.Run(value, func(t *testing.T) {
+			// Leave startup headroom on shared CI runners; assert the parameter round trip.
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			res, err := (&Server{}).runCommandTool(ctx, spec, map[string]any{"value": value}, nil)
+			if err != nil || res.IsError {
+				t.Fatalf("command failed: %v: %s", err, res.Flatten())
+			}
+			got := strings.ReplaceAll(strings.TrimSpace(res.Flatten()), "\r\n", "\n")
+			if got != value {
+				t.Fatalf("literal parameter changed: got %q, want %q", got, value)
+			}
+		})
+	}
+}
+
+func TestDetectPythonSkipsUnusableExecutable(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows executable alias regression")
+	}
+	want, err := exec.LookPath("python")
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "python3.exe"), []byte("invalid executable"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if got := detectPython(); got != want {
+		t.Fatalf("picked unusable Python: %q, want %q", got, want)
 	}
 }
 
 // TestExecPython runs a real Python script end-to-end: it must read params from
 // stdin JSON and the mirrored env var, then print — verifying the whole script
-// param-passing path. Skips if no python3.
+// param-passing path. Skips only when no working Python 3 interpreter is available.
 func TestExecPython(t *testing.T) {
-	interp, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 unavailable")
+	interp := detectPython()
+	if interp == "" {
+		t.Skip("Python 3 unavailable")
 	}
 	code := `import json,sys,os
 a = json.load(sys.stdin)

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -186,7 +187,13 @@ const settingPythonInterp = "python_interpreter"
 func detectPython() string {
 	for _, c := range []string{"python3", "python"} {
 		if p, err := exec.LookPath(c); err == nil {
-			return p
+			// Windows execution aliases can exist on PATH without an interpreter.
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			out, probeErr := exec.CommandContext(ctx, p, "--version").CombinedOutput()
+			cancel()
+			if probeErr == nil && strings.HasPrefix(strings.TrimSpace(string(out)), "Python 3.") {
+				return p
+			}
 		}
 	}
 	return ""
@@ -490,8 +497,13 @@ func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
 
 func identity(s string) string { return s }
 
-// shellQuote single-quotes a value for safe shell interpolation.
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+// shellQuote follows norma's platform shell: PowerShell on Windows, POSIX elsewhere.
+func shellQuote(s string) string {
+	if runtime.GOOS == "windows" {
+		return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
 
 // renderTemplate replaces {name} placeholders with each param's rendered value.
 func renderTemplate(tmpl string, params map[string]any, quote func(string) string) string {
