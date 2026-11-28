@@ -104,6 +104,9 @@ jobs:
       - name: Windows architecture contracts
         if: ${{ !cancelled() }}
         run: go test -p 1 ./internal/windowsbuild -run RejectUnsupportedWindowsArchitecture -count=1 -v
+      - name: Delivery download contracts
+        if: ${{ !cancelled() }}
+        run: go test ./selfupdate -run TestReleaseDownload -count=1 -v
       - name: Packaging and lifecycle script contracts
         if: ${{ !cancelled() }}
         run: python3 -B -m unittest discover -s scripts -p '*_test.py' -v

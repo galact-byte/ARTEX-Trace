@@ -29,7 +29,7 @@ class ReleasePackageTests(unittest.TestCase):
                 directory.mkdir(parents=True)
                 sums = []
                 for delivery in ("desktop", "web"):
-                    extension = ".zip" if system == "windows" or (system == "darwin" and delivery == "desktop") else ".AppImage" if delivery == "desktop" else ".tar.gz"
+                    extension = ".zip" if system == "windows" or (system == "darwin" and delivery == "desktop") else ".deb" if delivery == "desktop" else ".tar.gz"
                     package = f"artex-{self.version}-{delivery}-{system}-{arch}{extension}"
                     path = directory / package
                     path.write_bytes(package.encode())
