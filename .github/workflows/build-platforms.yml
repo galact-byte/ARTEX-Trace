@@ -17,7 +17,7 @@ on:
       phase:
         description: Validation phase
         type: choice
-        options: [contracts, capture-check, update-check, update-ui, verify-runtime, full]
+        options: [contracts, capture-check, linux-sandbox-check, update-check, update-ui, verify-runtime, full]
         default: full
       platform:
         description: Native platform to validate (full phase only)
@@ -47,6 +47,39 @@ jobs:
           name: arm64-runtime-verification
           path: ${{ runner.temp }}/artex-runtimes-arm64/runtime-verification.json
           if-no-files-found: error
+
+  linux-sandbox-check:
+    if: inputs.phase == 'linux-sandbox-check'
+    strategy:
+      max-parallel: 2
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - name: Inspect namespace policy without changing security settings
+        shell: bash
+        run: |
+          {
+            uname -a
+            id
+            for setting in kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone user.max_user_namespaces; do
+              sysctl "$setting" || true
+            done
+            python3 -c 'from pathlib import Path; print("current_profile=" + Path("/proc/self/attr/current").read_text().strip())'
+            status=0
+            unshare --user --map-root-user -- true || status=$?
+            printf 'unshare_exit=%s\n' "$status"
+            sudo grep -E 'bwrap|userns|unshare' /sys/kernel/security/apparmor/profiles || true
+            sudo journalctl -k --since='2 minutes ago' --no-pager | grep -Ei 'apparmor|userns|unshare' || true
+          } 2>&1 | tee "$RUNNER_TEMP/linux-sandbox-policy.log"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-sandbox-policy-${{ matrix.runner }}
+          path: ${{ runner.temp }}/linux-sandbox-policy.log
+          if-no-files-found: error
+          retention-days: 14
 
   contracts:
     runs-on: ubuntu-24.04
