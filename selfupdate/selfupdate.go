@@ -83,6 +83,7 @@ type marker struct {
 	To       string `json:"to"`       // 目标版本
 	Attempts int    `json:"attempts"` // 换装后已尝试启动的次数
 	StagedAt int64  `json:"staged_at"`
+	Bundle   string `json:"bundle,omitempty"`
 }
 
 func readMarker(path string) (marker, bool) {
@@ -102,7 +103,7 @@ func writeMarker(path string, m marker) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o644)
+	return atomicUpdateFile(path, b)
 }
 
 // cleanStaged 清掉暂存件。换装成功、校验失败、用户取消都走它，避免残留的

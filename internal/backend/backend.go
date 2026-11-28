@@ -11,17 +11,19 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/startuptrace"
 	"github.com/Autumn-27/artex/server"
 )
 
 type Options struct {
-	Address      string
-	DataDir      string
-	Proxy        string
-	SkillDir     string
-	KeyDir       string
-	DatabaseDSN  string
-	DesktopToken string
+	Address          string
+	DataDir          string
+	Proxy            string
+	SkillDir         string
+	KeyDir           string
+	DatabaseDSN      string
+	DesktopToken     string
+	AutomaticUpdates bool
 }
 
 type Runtime struct {
@@ -37,7 +39,9 @@ type Runtime struct {
 }
 
 func Start(parent context.Context, options Options) (_ *Runtime, err error) {
+	finishListen := startuptrace.Begin("backend.listen")
 	listener, err := net.Listen("tcp", options.Address)
+	finishListen(err)
 	if err != nil {
 		return nil, fmt.Errorf("监听地址 %s: %w", options.Address, err)
 	}
@@ -48,26 +52,33 @@ func Start(parent context.Context, options Options) (_ *Runtime, err error) {
 	}()
 	ctx, cancel := context.WithCancel(parent)
 	var manager *server.Manager
+	finishManager := startuptrace.Begin("backend.manager")
 	if options.DatabaseDSN != "" {
 		manager, err = server.NewManagerDatabase(options.DataDir, options.Proxy, options.DatabaseDSN)
 	} else {
 		manager, err = server.NewManager(options.DataDir, options.Proxy)
 	}
+	finishManager(err)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("打开数据目录: %w", err)
 	}
 	origin := "http://" + listener.Addr().String()
 	var handler *server.Server
+	finishHandler := startuptrace.Begin("backend.handler")
 	if options.DesktopToken != "" {
 		handler, err = server.NewDesktopChecked(ctx, manager, options.SkillDir, options.DataDir, options.KeyDir, origin, options.DesktopToken)
 	} else {
 		handler, err = server.NewChecked(ctx, manager, options.SkillDir, options.DataDir, options.KeyDir)
 	}
+	finishHandler(err)
 	if err != nil {
 		cancel()
 		_ = manager.Close()
 		return nil, err
+	}
+	if options.AutomaticUpdates {
+		handler.StartUpdateChecks()
 	}
 	serveErrors := make(chan error, 1)
 	run := &Runtime{

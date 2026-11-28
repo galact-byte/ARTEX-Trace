@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { DownloadIcon, ExternalLinkIcon, RefreshCwIcon } from "lucide-react";
+import { DownloadIcon, ExternalLinkIcon, RefreshCwIcon, RotateCwIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Markdown } from "@/components/markdown";
@@ -19,6 +19,10 @@ export function UpdateCard() {
   const [checking, setChecking] = React.useState(true);
   const [error, setError] = React.useState("");
   const requestId = React.useRef(0);
+  const [acting, setActing] = React.useState(false);
+  const [actionError, setActionError] = React.useState("");
+  const [restarting, setRestarting] = React.useState(false);
+  const actionLock = React.useRef(false);
 
   const check = React.useCallback(async (quiet = false) => {
     const id = ++requestId.current;
@@ -50,6 +54,73 @@ export function UpdateCard() {
     return () => { requestId.current++; };
   }, [check]);
 
+  const working = Boolean(info?.updating);
+  const staged = info?.progress?.phase === "staged";
+
+  React.useEffect(() => {
+    if (restarting) return;
+    let alive = true;
+    let pending = false;
+    const interval = window.setInterval(async () => {
+      if (pending) return;
+      pending = true;
+      const id = requestId.current;
+      try {
+        const result = await api.checkUpdate();
+        if (alive && id === requestId.current) {
+          setInfo(result);
+          setError(result.error ?? "");
+        }
+      } catch {
+        // The existing progress remains visible during a transient disconnect.
+      } finally { pending = false; }
+    }, working ? 2000 : 30 * 60 * 1000);
+    return () => { alive = false; window.clearInterval(interval); };
+  }, [working, restarting]);
+
+  React.useEffect(() => {
+    if (!restarting) return;
+    let alive = true;
+    let disconnected = false;
+    let pending = false;
+    const interval = window.setInterval(async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const health = await api.health();
+        if (alive && health.ok && (disconnected || health.version !== info?.current)) window.location.reload();
+      } catch { disconnected = true; }
+      finally { pending = false; }
+    }, 3000);
+    return () => { alive = false; window.clearInterval(interval); };
+  }, [restarting, info?.current]);
+
+  const act = async (restart: boolean) => {
+    if (actionLock.current) return;
+    actionLock.current = true;
+    setActing(true);
+    setActionError("");
+    try {
+      if (restart) {
+        await api.restartUpdate();
+        setRestarting(true);
+      } else {
+        const accepted = await api.applyUpdate();
+        setInfo((previous) => previous ? { ...previous, updating: true, progress: { phase: "downloading", percent: 0, message: "正在准备更新…", version: accepted.target } } : previous);
+        const result = await api.checkUpdate();
+        setInfo(result);
+        setError(result.error ?? "");
+      }
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "操作失败，请重试";
+      setActionError(message);
+      toast.error(message);
+    } finally {
+      actionLock.current = false;
+      setActing(false);
+    }
+  };
+
   const showRelease = !checking && !error;
   const delivery = info?.delivery === "desktop" ? "桌面客户端" : "Web 服务端";
 
@@ -60,7 +131,7 @@ export function UpdateCard() {
           <DownloadIcon className="size-4" />
           版本与更新
         </CardTitle>
-        <CardDescription>检查 ARTEX Trace 最新正式版与发行说明。下载后手动升级，不会自动替换文件或重启程序。</CardDescription>
+        <CardDescription>自动检查最新正式版。确认后下载并校验，空闲时重启完成原位更新，保留现有数据与配置。</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -103,6 +174,19 @@ export function UpdateCard() {
           )}
         </div>
 
+        {info?.boot_notice && <p role="status" className="break-words text-sm text-muted-foreground">{info.boot_notice}</p>}
+        {(working || staged || info?.progress?.phase === "failed" || restarting) && (
+          <div role="status" aria-live="polite" className="space-y-2 rounded-md border p-3 text-sm">
+            <p>{restarting ? "正在重启，服务就绪后将重新连接。" : info?.progress?.message}</p>
+            {working && info?.progress?.phase === "downloading" && (
+              <progress aria-label="更新下载进度" className="h-2 w-full accent-primary" max={100} value={Math.max(0, Math.min(100, info.progress.percent))} />
+            )}
+            {info?.progress?.error && <p role="alert" className="break-words text-destructive">{info.progress.error}</p>}
+            {staged && !restarting && <p className="text-muted-foreground">不会打断运行中的任务或会话；请等待完成，或暂停任务后点击重启。</p>}
+          </div>
+        )}
+        {actionError && <p role="alert" className="break-words text-sm text-destructive">{actionError}</p>}
+
         {showRelease && info?.notes && (
           <details className="rounded-md border p-3">
             <summary className="cursor-pointer text-sm font-medium focus-visible:outline-ring">发行说明</summary>
@@ -113,14 +197,25 @@ export function UpdateCard() {
         )}
 
         <div className="flex flex-wrap items-center gap-2">
-          {showRelease && info?.has_update && info.asset_available && info.download_url && info.mode !== "docker" && (
+          {showRelease && info?.updatable && info.has_update && info.asset_available && info.mode !== "docker" && !staged && !restarting && (
+            <Button type="button" size="sm" data-action="apply" disabled={acting || working} onClick={() => void act(false)}>
+              <DownloadIcon className="size-3.5" />{working ? "正在准备更新…" : "下载并更新"}
+            </Button>
+          )}
+          {staged && !restarting && (
+            <Button type="button" size="sm" data-action="restart" disabled={acting} onClick={() => void act(true)}>
+              <RotateCwIcon className="size-3.5" />重启并更新
+            </Button>
+          )}
+          {restarting && <Button type="button" size="sm" variant="outline" onClick={() => window.location.reload()}>重新连接</Button>}
+          {showRelease && info?.has_update && info.asset_available && info.download_url && info.mode !== "docker" && !info.updatable && !restarting && (
             <Button asChild size="sm">
               <a href={info.download_url} target="_blank" rel="noreferrer" title={info.asset}>
                 <DownloadIcon className="size-3.5" />下载{delivery}
               </a>
             </Button>
           )}
-          <Button type="button" size="sm" variant="outline" onClick={() => void check()} disabled={checking}>
+          <Button type="button" size="sm" variant="outline" data-action="check" onClick={() => void check()} disabled={checking || acting || restarting}>
             <RefreshCwIcon className={checking ? "size-3.5 motion-safe:animate-spin" : "size-3.5"} />
             检查更新
           </Button>
@@ -130,7 +225,7 @@ export function UpdateCard() {
             </a>
           </Button>
         </div>
-        <p className="text-xs text-muted-foreground">升级前关闭程序并备份数据；将新版完整解压到新目录后，再按发行说明迁移数据与配置。</p>
+        <p className="text-xs text-muted-foreground">升级前请备份数据。应用内更新不覆盖数据库、配置或便携运行时；不兼容的版本需要按发行说明安装。旧版首次接入仍需一次手动升级。</p>
       </CardContent>
     </Card>
   );

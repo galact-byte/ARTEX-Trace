@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/Autumn-27/artex/selfupdate"
 )
 
 func Execute(ctx context.Context, root string, args []string) error {
@@ -179,6 +181,13 @@ func Execute(ctx context.Context, root string, args []string) error {
 				return err
 			}
 		}
+	}
+	delivery := "desktop"
+	if *serverBuild {
+		delivery = "web"
+	}
+	if err := selfupdate.WritePackageManifest(pkg, *version, delivery, "windows", *arch); err != nil {
+		return err
 	}
 	stagedZip := filepath.Join(stage, name+".zip")
 	if err := zipTree(pkg, stagedZip, name); err != nil {

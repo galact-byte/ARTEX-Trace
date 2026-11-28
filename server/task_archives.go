@@ -88,6 +88,11 @@ func (s *Server) notifyTaskArchiveWorker() {
 }
 
 func (s *Server) runOneTaskArchiveJob() error {
+	s.updateArchives.RLock()
+	defer s.updateArchives.RUnlock()
+	if s.updateStopping.Load() {
+		return nil
+	}
 	job, err := s.m.pg.ClaimTaskArchiveJob(s.ctx)
 	if err != nil || job == nil {
 		return err

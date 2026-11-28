@@ -1,0 +1,75 @@
+name: Automatic update regression
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: automatic-update-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  update:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        runner: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Prove published baseline lacks automatic installation
+        shell: bash
+        run: |
+          set -o pipefail
+          baseline="$RUNNER_TEMP/automatic-update-baseline"
+          git worktree add --detach "$baseline" f544ac2459506d2b414303aaa67f0448090111cb
+          cp selfupdate/automatic_update_integrity_test.go selfupdate/automatic_update_stage_test.go "$baseline/selfupdate/"
+          cp server/automatic_update_test.go "$baseline/server/"
+          set +e
+          (cd "$baseline" && go test -p 1 ./selfupdate ./server -run '^TestAutomaticUpdate' -count=1 -v) 2>&1 | tee "$RUNNER_TEMP/automatic-update-red.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -ne 0
+          if grep -E '\[build failed\]|undefined:|syntax error:' "$RUNNER_TEMP/automatic-update-red.log"; then exit 1; fi
+          grep -F -- '--- FAIL: TestAutomaticUpdateStagesPublishedWebPackage' "$RUNNER_TEMP/automatic-update-red.log"
+          grep -F -- '--- FAIL: TestAutomaticUpdateOffersInstallForPublishedDelivery' "$RUNNER_TEMP/automatic-update-red.log"
+      - name: Exercise complete updater and related server regressions
+        shell: bash
+        run: |
+          set -eo pipefail
+          go test -p 1 ./selfupdate ./server ./internal/backend ./internal/startuptrace ./internal/windowsbuild -count=1 -v 2>&1 | tee "$RUNNER_TEMP/automatic-update-green.log"
+          python -B -m unittest discover -s scripts -p platform_build_test.py -v 2>&1 | tee "$RUNNER_TEMP/automatic-update-packaging.log"
+      - name: Compile Windows desktop entrypoint with updater wiring
+        if: runner.os == 'Windows'
+        shell: bash
+        run: go test -p 1 -tags desktop ./cmd/artex -run '^TestDesktop' -count=1 -v
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: automatic-update-${{ matrix.runner }}
+          path: ${{ runner.temp }}/automatic-update-*.log
+          if-no-files-found: error
+          retention-days: 14
+
+  ui:
+    needs: update
+    uses: ./.github/workflows/build-platforms.yml
+    with:
+      phase: update-ui
+      version: dev-platforms-${{ github.run_id }}

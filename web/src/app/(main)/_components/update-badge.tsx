@@ -23,16 +23,19 @@ export function UpdateBadge() {
 
   React.useEffect(() => {
     let alive = true;
-    api
+    const check = () => api
       .checkUpdate()
       .then((r) => {
         // has_update 已经包含了"版本号可比较"的判断，开发构建不会亮这个提示。
-        if (alive && r.has_update && r.latest) setLatest(r.latest.replace(/^v(?=\d)/, ""));
+        if (alive) setLatest(r.has_update && r.latest ? r.latest.replace(/^v(?=\d)/, "") : "");
       })
       .catch(() => {
         // 静默：没网 / GitHub 限流都不该在顶栏弹错误。
       });
+    void check();
+    const interval = window.setInterval(check, 30 * 60 * 1000);
     return () => {
+      window.clearInterval(interval);
       alive = false;
     };
   }, []);
@@ -42,7 +45,7 @@ export function UpdateBadge() {
   return (
     <Link
       href="/system/settings#version-update"
-      title={`发现新版本 ${latest}，查看发行说明与下载`}
+      title={`发现新版本 ${latest}，查看发行说明与更新`}
       className="inline-flex items-center gap-1.5 rounded-full bg-primary px-2.5 py-1 font-medium text-primary-foreground text-xs transition-opacity hover:opacity-90"
     >
       {/* 呼吸点：顶栏元素很多，纯文字容易被忽略，动效让它一眼可见。 */}

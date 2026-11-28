@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -37,14 +39,123 @@ const (
 // 其余阶段传 -1。
 type Progress func(ph Phase, pct int, msg string)
 
-// Stage 下载指定 Release 的当前平台发布包，校验后把新二进制暂存为 artex.new。
-//
-// 走的是完整 zip 而不是裸二进制，理由有两个：现有 Release 的 SHA256SUMS 本来就
-// 只覆盖 zip，走 zip 不需要改 CI，也能兼容已经发布出去的历史版本；zip 里还带着
-// skills/，为将来同步内置 skill 留了口子。代价只是多下载 skills 那几百 KB。
-//
-// 函数返回即代表暂存完成，调用方随后优雅关闭并以 ExitRestart 退出。
+// Stage 暂存 Web 发布包及其受清单约束的程序资源，不修改运行中的安装。
+// 暂存成功后仍须经过空闲检查、用户确认及安全关停，才能调用 RestartAfterShutdown。
 func Stage(ctx context.Context, c *http.Client, rel *Release, currentVersion string, prog Progress) error {
+	return StageDelivery(ctx, c, rel, currentVersion, "web", prog)
+}
+
+func StageDelivery(ctx context.Context, c *http.Client, rel *Release, currentVersion, delivery string, prog Progress) error {
+	if prog == nil {
+		prog = func(Phase, int, string) {}
+	}
+	if rel == nil {
+		return fmt.Errorf("缺少发行版本")
+	}
+	cmp, ok := CompareVersions(currentVersion, rel.TagName)
+	if !ok || cmp >= 0 {
+		return fmt.Errorf("仅允许正式版本升级到更高版本")
+	}
+	if delivery == "desktop" && runtime.GOOS != "windows" {
+		return fmt.Errorf("此平台客户端需要系统安装器升级")
+	}
+	p, err := ResolvePaths()
+	if err != nil {
+		return err
+	}
+	if err = checkWritable(p.Dir); err != nil {
+		return err
+	}
+	cleanCompleted(p)
+	for _, name := range []string{p.Marker, p.New, p.Sum} {
+		if _, err := os.Lstat(name); !os.IsNotExist(err) {
+			return fmt.Errorf("已有待确认或残留的更新 %s，请先完成或恢复上次更新", filepath.Base(name))
+		}
+	}
+	asset, ok := ReleaseDownload(rel, delivery, runtime.GOOS, runtime.GOARCH)
+	if !ok {
+		return fmt.Errorf("该版本没有匹配本机的 %s 发布包", delivery)
+	}
+	sums, err := fetchSums(ctx, c, rel)
+	if err != nil {
+		return err
+	}
+	want, ok := sums[asset.Name]
+	if !ok {
+		return fmt.Errorf("校验清单未收录发布包")
+	}
+	dir, err := os.MkdirTemp(p.Dir, ".artex-update-")
+	if err != nil {
+		return err
+	}
+	success := false
+	defer func() {
+		if !success {
+			_ = os.RemoveAll(dir)
+			_ = os.Remove(p.New)
+			_ = os.Remove(p.Sum)
+		}
+	}()
+	archive := filepath.Join(dir, asset.Name+".part")
+	prog(PhaseDownload, 0, "正在下载并校验发布包…")
+	digest, err := download(ctx, c, asset, archive, prog)
+	if err != nil {
+		return err
+	}
+	prog(PhaseVerify, -1, "正在校验 SHA256…")
+	if !strings.EqualFold(digest, want) {
+		return fmt.Errorf("发布包 SHA256 不匹配，拒绝安装")
+	}
+	manifest, err := readPackageManifest(archive, rel.TagName, delivery)
+	if err != nil {
+		return err
+	}
+	prog(PhaseExtract, -1, "正在准备程序文件，保留用户数据与配置…")
+	if err := extractManaged(archive, filepath.Join(dir, "new"), manifest); err != nil {
+		return err
+	}
+	binary := filepath.Base(p.Current)
+	candidate := filepath.Join(dir, "new", binary)
+	if err := smokeTest(candidate); err != nil {
+		return err
+	}
+	if err := validateExistingFiles(p, manifest); err != nil {
+		return err
+	}
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "new", "update-manifest.json"), data, 0600); err != nil {
+		return err
+	}
+	sum := sha256.Sum256(data)
+	manifest.Files = append(manifest.Files, packageFile{Path: "update-manifest.json", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data))})
+	if err := saveJournal(dir, bundleJournal{Manifest: manifest, State: "staged"}); err != nil {
+		return err
+	}
+	if err := copyCandidate(candidate, p.New); err != nil {
+		return err
+	}
+	digest, err = fileSHA256(p.New)
+	if err != nil {
+		return err
+	}
+	if err := atomicUpdateFile(p.Sum, []byte(digest)); err != nil {
+		return err
+	}
+	if err := writeMarker(p.Marker, marker{From: currentVersion, To: rel.TagName, StagedAt: time.Now().Unix(), Bundle: filepath.Base(dir)}); err != nil {
+		return err
+	}
+	_ = os.Remove(archive)
+	success = true
+	prog(PhaseStaged, 100, "新版已准备好，等待空闲后确认重启")
+	return nil
+}
+
+// legacyStage is kept only while the legacy recovery tests exercise old markers.
+// No HTTP or startup path stages an unmanifested executable.
+func legacyStage(ctx context.Context, c *http.Client, rel *Release, currentVersion string, prog Progress) error {
 	if prog == nil {
 		prog = func(Phase, int, string) {}
 	}
@@ -139,9 +250,25 @@ func fetchSums(ctx context.Context, c *http.Client, rel *Release) (map[string]st
 	}
 	defer body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(body, 1<<20))
+	raw, err := io.ReadAll(io.LimitReader(body, (1<<20)+1))
 	if err != nil {
 		return nil, fmt.Errorf("读取 %s: %w", sumsAsset, err)
+	}
+	if len(raw) > 1<<20 {
+		return nil, fmt.Errorf("%s 超过大小限制", sumsAsset)
+	}
+	seen := map[string]string{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || !isHexSHA256(fields[0]) {
+			continue
+		}
+		name := strings.TrimPrefix(fields[1], "*")
+		digest := strings.ToLower(fields[0])
+		if old, ok := seen[name]; ok && old != digest {
+			return nil, fmt.Errorf("校验清单包含冲突摘要: %s", name)
+		}
+		seen[name] = digest
 	}
 	out := parseSums(string(raw))
 	if len(out) == 0 {
@@ -203,7 +330,10 @@ func download(ctx context.Context, c *http.Client, a Asset, dst string, prog Pro
 
 	h := sha256.New()
 	pw := &progressWriter{total: a.Size, prog: prog, name: a.Name, last: time.Now()}
-	if _, err := io.Copy(io.MultiWriter(f, h, pw), body); err != nil {
+	if a.Size <= 0 || a.Size > 4<<30 {
+		return "", fmt.Errorf("发布包大小无效或超过限制")
+	}
+	if _, err := io.Copy(io.MultiWriter(f, h, pw), io.LimitReader(body, a.Size+1)); err != nil {
 		return "", fmt.Errorf("下载中断: %w", err)
 	}
 	if err := f.Sync(); err != nil {
@@ -251,10 +381,18 @@ func extractBinary(zipPath, dst string) error {
 	}
 	defer zr.Close()
 
+	var selected *zip.File
 	for _, entry := range zr.File {
 		if entry.FileInfo().IsDir() || !strings.EqualFold(path.Base(entry.Name), want) {
 			continue
 		}
+		if selected != nil || !entry.Mode().IsRegular() {
+			return fmt.Errorf("可执行文件重复或不是普通文件")
+		}
+		selected = entry
+	}
+	if selected != nil {
+		entry := selected
 		rc, err := entry.Open()
 		if err != nil {
 			return fmt.Errorf("读取 %s: %w", entry.Name, err)

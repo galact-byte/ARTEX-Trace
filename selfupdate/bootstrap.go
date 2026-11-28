@@ -34,10 +34,11 @@ const (
 // State 描述本次启动时的升级状态，供 /api/update/check 如实告诉前端
 // "上一次升级是成功了还是被回滚了"。
 type State struct {
-	Pending     bool   // 换装后尚未确认稳定
-	RolledBack  bool   // 本次启动刚刚执行过自动回滚
-	FailedStage bool   // 暂存件校验/冒烟未通过，已丢弃
-	Detail      string // 面向用户的一句话说明
+	Pending       bool   // 换装后尚未确认稳定
+	RolledBack    bool   // 本次启动刚刚执行过自动回滚
+	FailedStage   bool   // 暂存件校验/冒烟未通过，已丢弃
+	Detail        string // 面向用户的一句话说明
+	StagedVersion string // 已下载且等待用户确认重启的版本
 }
 
 // Bootstrap 在 main 的最开头运行，必须在任何监听端口、打开数据库之前调用。
@@ -57,6 +58,26 @@ func Bootstrap() (Action, State) {
 		return Continue, State{}
 	}
 
+	if m, ok := readMarker(p.Marker); ok && m.Bundle != "" {
+		dir, err := bundleDirectory(p, m)
+		if err != nil {
+			return Continue, State{FailedStage: true, Detail: err.Error()}
+		}
+		j, err := loadJournal(dir)
+		if err != nil {
+			return Continue, State{FailedStage: true, Detail: err.Error()}
+		}
+		if j.State == "applying" {
+			return Restart, State{Detail: "检测到中断的更新，将在退出后恢复旧文件"}
+		}
+		if j.State == "pending" {
+			return Continue, State{Pending: true}
+		}
+		if j.State == "staged" {
+			return Continue, State{StagedVersion: m.To, Detail: "已下载新版，请在版本与更新中确认重启"}
+		}
+		return Continue, State{}
+	}
 	if _, err := os.Stat(p.New); err == nil {
 		return applyStaged(p)
 	}
@@ -143,8 +164,24 @@ func Settle() {
 }
 
 func settle(p Paths) {
-	if _, ok := readMarker(p.Marker); !ok {
-		return // 不是升级后的启动，无事可做
+	m, ok := readMarker(p.Marker)
+	if !ok {
+		return
+	}
+	if m.Bundle != "" {
+		dir, err := bundleDirectory(p, m)
+		if err != nil {
+			return
+		}
+		j, err := loadJournal(dir)
+		if err != nil || j.State != "pending" {
+			return
+		}
+		j.State = "settled"
+		if err := saveJournal(dir, j); err != nil {
+			log.Printf("[update] 确认更新失败: %v", err)
+			return
+		}
 	}
 	if err := os.Remove(p.Marker); err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Printf("[update] 清除升级标记失败：%v", err)

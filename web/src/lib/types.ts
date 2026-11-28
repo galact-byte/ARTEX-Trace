@@ -1625,13 +1625,15 @@ export interface UpdateCheck {
   /** 运行形态；容器部署通过重新构建镜像升级。 */
   mode: "docker" | "binary";
   delivery: "desktop" | "web";
-  /** 检查更新仅提供下载入口，不在应用内替换文件。 */
-  apply_supported: false;
-  updatable: false;
+  /** 当前交付形态与目标版本是否允许应用内更新。 */
+  apply_supported: boolean;
+  updatable: boolean;
+  updating?: boolean;
+  progress?: UpdateProgress;
   os: string;
   arch: string;
   repo: string;
-  /** 是否存在可回滚的上一版本（artex.old）。 */
+  /** 是否保留上一版本程序备份；不代表数据可以自动降级。 */
   has_backup: boolean;
   /** 本次启动时自更新自举的结论（换装失败 / 已回滚等），无事发生时为空。 */
   boot_notice?: string;

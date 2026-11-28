@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/config"
+	"github.com/Autumn-27/artex/internal/startuptrace"
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib" // pgx database/sql driver ("pgx")
 )
@@ -65,7 +66,10 @@ func withSchemaMigrationLock(ctx context.Context, sqlDB *sql.DB, action func(*sq
 		return err
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, schemaMigrationLockKey); err != nil {
+	finishLock := startuptrace.Begin("database.schema_lock")
+	_, lockErr := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, schemaMigrationLockKey)
+	finishLock(lockErr)
+	if err := lockErr; err != nil {
 		return fmt.Errorf("advisory lock: %w", err)
 	}
 	defer func() {
@@ -131,7 +135,10 @@ func ensureDatabase(dsn string) error {
 
 // Open connects, applies the schema (idempotent), and seeds builtin rows.
 func Open(dsn string) (*DB, error) {
-	if err := ensureDatabase(dsn); err != nil {
+	finishEnsure := startuptrace.Begin("database.ensure")
+	ensureErr := ensureDatabase(dsn)
+	finishEnsure(ensureErr)
+	if err := ensureErr; err != nil {
 		return nil, err
 	}
 	sqlDB, err := sql.Open("pgx", dsn)
@@ -148,7 +155,10 @@ func Open(dsn string) (*DB, error) {
 	sqlDB.SetMaxIdleConns(maxOpenConns)
 	sqlDB.SetConnMaxLifetime(30 * time.Minute)
 	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
-	if err := sqlDB.Ping(); err != nil {
+	finishPing := startuptrace.Begin("database.connect")
+	pingErr := sqlDB.Ping()
+	finishPing(pingErr)
+	if err := pingErr; err != nil {
 		sqlDB.Close()
 		return nil, fmt.Errorf("ping postgres (%s): %w", config.Redact(dsn), err)
 	}
@@ -157,10 +167,16 @@ func Open(dsn string) (*DB, error) {
 	// Keep the dedicated lock connection checked out until both DDL and seeding
 	// finish so concurrent application instances cannot initialize out of order.
 	err = withSchemaMigrationLock(context.Background(), sqlDB, func(conn *sql.Conn) error {
-		if err := applySchemaWithRetry(context.Background(), conn, time.Sleep); err != nil {
+		finishSchema := startuptrace.Begin("database.schema")
+		schemaErr := applySchemaWithRetry(context.Background(), conn, time.Sleep)
+		finishSchema(schemaErr)
+		if err := schemaErr; err != nil {
 			return fmt.Errorf("apply schema: %w", err)
 		}
-		if err := d.seedBuiltins(); err != nil {
+		finishSeed := startuptrace.Begin("database.seed")
+		seedErr := d.seedBuiltins()
+		finishSeed(seedErr)
+		if err := seedErr; err != nil {
 			return fmt.Errorf("seed builtins: %w", err)
 		}
 		return nil

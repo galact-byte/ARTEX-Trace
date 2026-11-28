@@ -51,6 +51,9 @@ func main() {
 }
 
 func run() int {
+	if handled, code := selfupdate.RunHelper(); handled {
+		return code
+	}
 	var (
 		addr       = flag.String("addr", ":8787", "HTTP listen address")
 		dataDir    = flag.String("data", filepath.Join(config.BaseDir(), "data"), "data directory for SQLite stores (default: data/ next to the executable)")
@@ -79,6 +82,13 @@ func run() int {
 	action, upState := selfupdate.Bootstrap()
 	server.SetBootUpdateState(upState)
 	if action == selfupdate.Restart {
+		if selfupdate.HasBundle() {
+			if err := selfupdate.RestartAfterShutdown(); err != nil {
+				log.Printf("[update] 恢复更新失败: %v", err)
+				return 1
+			}
+			return 0
+		}
 		return selfupdate.ExitRestart
 	}
 
@@ -99,12 +109,6 @@ func run() int {
 	ctx, shutdown := shutdownContext(sigCtx)
 	defer shutdown(agent.AbortShutdown)
 
-	// Surviving this long means a freshly swapped-in build actually works, so drop
-	// the upgrade marker and stop counting attempts. Until it fires, every boot
-	// increments the count and a build that keeps dying gets rolled back.
-	settle := time.AfterFunc(selfupdate.SettleDelay, selfupdate.Settle)
-	defer settle.Stop()
-
 	skillDir := config.SkillDir()
 	if abs, err := filepath.Abs(skillDir); err == nil {
 		skillDir = abs
@@ -112,12 +116,16 @@ func run() int {
 	log.Printf("[config] skill 目录: %s", skillDir)
 	run, err := backend.Start(ctx, backend.Options{
 		Address: *addr, DataDir: *dataDir, Proxy: *proxy,
-		SkillDir: skillDir, KeyDir: config.BaseDir(),
+		SkillDir: skillDir, KeyDir: config.BaseDir(), AutomaticUpdates: true,
 	})
 	if err != nil {
 		log.Printf("startup failed: %v", err)
 		return 1
 	}
+
+	// Do not confirm an update while database/schema initialization is still running.
+	settle := time.AfterFunc(selfupdate.SettleDelay, selfupdate.Settle)
+	defer settle.Stop()
 
 	// Two ways out: a signal (normal stop → exit 0, the start script stops looping)
 	// or a staged update / rollback (→ exit 75, the script relaunches us and the
@@ -140,6 +148,14 @@ func run() int {
 	defer cancel()
 	if err := run.Close(shutdownCtx); err != nil {
 		log.Printf("shutdown: %v", err)
+		return 1
+	}
+	if code == selfupdate.ExitRestart && selfupdate.HasBundle() {
+		if err := selfupdate.RestartAfterShutdown(); err != nil {
+			log.Printf("[update] 启动更新助手失败: %v", err)
+			return 1
+		}
+		return 0
 	}
 	return code
 }

@@ -84,6 +84,24 @@ def common_files(destination):
     shutil.copy2(module / "LICENSE", destination / "licenses/Wails-LICENSE")
 
 
+def write_update_manifest(directory, version, kind, system, arch):
+    files = []
+    names = {"artex", "artex.exe", "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "config.example.json"}
+    for filename in sorted(directory.rglob("*")):
+        name = filename.relative_to(directory).as_posix()
+        if name not in names and not name.startswith(("skills/", "licenses/")):
+            continue
+        if filename.is_symlink():
+            raise ValueError(f"Program resource is a symbolic link: {name}")
+        if filename.is_file():
+            with filename.open("rb") as source:
+                digest = hashlib.file_digest(source, "sha256").hexdigest()
+            files.append({"path": name, "sha256": digest, "size": filename.stat().st_size})
+    manifest = {"format": 1, "version": version, "delivery": kind, "os": system, "arch": arch,
+                "schema_epoch": 1, "runtime_epoch": 1, "files": files}
+    (directory / "update-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
 def verify_binary(binary, system, arch):
     info = output("go", "version", "-m", binary)
     revision = output("git", "rev-parse", "HEAD")
@@ -163,6 +181,7 @@ def build(args):
         else:
             copy_postgres(pathlib.Path(args.postgres), stage / "pgsql")
         validate_package(stage, kind, system)
+        write_update_manifest(stage, args.version, kind, system, args.arch)
         if system == "darwin" and kind == "desktop":
             app = work / "ARTEX Trace.app"
             executable = app / "Contents/MacOS"

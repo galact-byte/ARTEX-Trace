@@ -624,7 +624,7 @@ func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64
 // launched run re-pumps on completion (runAndPump) to fill the freed slot. Caller
 // holds queueMu.
 func (s *Server) pumpLocked(agentKey string) {
-	if s.ctx.Err() != nil {
+	if s.ctx.Err() != nil || s.updateStopping.Load() {
 		return
 	}
 	cfg := s.triggerCfg[agentKey]

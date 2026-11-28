@@ -86,7 +86,7 @@ func TestUpdateCheckHandlesCurrentNewerAndDevelopmentVersions(t *testing.T) {
 	}
 }
 
-func TestUpdateWriteEndpointsAreDisabled(t *testing.T) {
+func TestUpdateRollbackEndpointRemainsDisabled(t *testing.T) {
 	paths, err := selfupdate.ResolvePaths()
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +109,6 @@ func TestUpdateWriteEndpointsAreDisabled(t *testing.T) {
 		name    string
 		handler http.HandlerFunc
 	}{
-		{"apply", s.updateApply},
 		{"rollback", s.updateRollback},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

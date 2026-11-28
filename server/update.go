@@ -14,8 +14,8 @@ import (
 	"github.com/Autumn-27/artex/selfupdate"
 )
 
-// 更新检查只提供版本信息和下载入口；旧安装、回滚接口明确拒绝写入。
-// 启动恢复状态和只读进度接口继续保留，避免影响已有客户端与恢复流程。
+// Downloads are separate from restart admission: a running task never grants
+// permission to stop the backend merely because staging finished.
 
 // restartCh 在升级就绪或回滚完成后关闭，main 收到后以 ExitRestart 退出。
 var (
@@ -40,6 +40,11 @@ func SetBootUpdateState(st selfupdate.State) {
 	bootStateMu.Lock()
 	defer bootStateMu.Unlock()
 	bootState = st
+	if st.StagedVersion != "" {
+		updHub.mu.Lock()
+		updHub.cur = updateProgress{Phase: selfupdate.PhaseStaged, Percent: 100, Version: st.StagedVersion, Message: st.Detail}
+		updHub.mu.Unlock()
+	}
 }
 
 func bootUpdateState() selfupdate.State {
@@ -98,6 +103,9 @@ func (c *releaseCache) get(ctx context.Context, client *http.Client, force bool)
 	ctx, cancel := context.WithTimeout(ctx, releaseTimeout)
 	defer cancel()
 	rel, err := fetch(ctx, client)
+	if err == nil && rel == nil {
+		err = fmt.Errorf("发行服务返回了空版本")
+	}
 	// 请求被取消（用户关了标签页）不代表 GitHub 有问题，别把它写进缓存，
 	// 否则下一个访客会拿到一条莫名其妙的"已取消"错误。
 	if err != nil && ctx.Err() != nil && errors.Is(ctx.Err(), context.Canceled) {
@@ -136,7 +144,7 @@ var updHub = &updateHub{
 func (h *updateHub) begin(version string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.running {
+	if h.running || h.cur.Phase == selfupdate.PhaseStaged {
 		return false
 	}
 	h.running = true
@@ -153,7 +161,7 @@ func (h *updateHub) finish(err error) {
 	if err != nil {
 		h.cur = updateProgress{Phase: selfupdate.PhaseFailed, Percent: -1, Message: "更新失败", Error: err.Error(), Version: h.cur.Version}
 	} else {
-		h.cur = updateProgress{Phase: selfupdate.PhaseStaged, Percent: 100, Message: "新版本已就绪，正在重启…", Version: h.cur.Version}
+		h.cur = updateProgress{Phase: selfupdate.PhaseStaged, Percent: 100, Message: "新版已下载，空闲后可确认重启更新", Version: h.cur.Version}
 	}
 	h.fanout(h.cur)
 }
@@ -227,6 +235,9 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 		"boot_notice":     boot.Detail,
 		"rolled_back":     boot.RolledBack,
 	}
+	cur, running := updHub.snapshot()
+	out["progress"] = cur
+	out["updating"] = running
 
 	// 顶栏提示走缓存（默认）；用户点"检查更新"时带 force=1 强制回源。
 	force := r.URL.Query().Get("force") != ""
@@ -256,15 +267,73 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 	cmp, comparable := selfupdate.CompareVersions(current, latest)
 	out["comparable"] = comparable
 	out["has_update"] = comparable && cmp < 0
+	supported := mode != "docker" && (delivery == "web" || runtime.GOOS == "windows")
+	modern, known := selfupdate.CompareVersions(latest, "v0.5.3")
+	supported = supported && known && modern >= 0
+	out["apply_supported"] = supported
+	out["updatable"] = supported && comparable && cmp < 0 && out["asset_available"] == true
+	if supported {
+		out["reason"] = "下载并校验后，空闲时确认重启；不迁移或覆盖用户数据"
+	} else if mode == "docker" {
+		out["reason"] = "Docker 通过更新镜像升级，不在容器内替换程序"
+	} else {
+		out["reason"] = "此版本或平台需要使用发行包安装升级"
+	}
 	if !comparable {
 		out["reason"] = fmt.Sprintf("当前为开发构建 %q，无法自动比较版本；可查看最新正式版。", current)
 	}
 	writeJSON(w, 200, out)
 }
 
-// updateApply 保留旧路由的明确反馈，不下载、暂存或请求重启。
+// updateApply accepts only the latest public release, never client-supplied URLs.
 func (s *Server) updateApply(w http.ResponseWriter, r *http.Request) {
-	writeErr(w, http.StatusGone, "内置安装已停用，请下载对应发行包，备份数据后手动升级")
+	client := selfupdate.NewClient(s.m.GlobalProxy())
+	rel, err := relCache.get(r.Context(), client, false)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	cmp, ok := selfupdate.CompareVersions(BuildVersion, rel.TagName)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "开发构建不能自动覆盖，请使用正式安装包")
+		return
+	}
+	if cmp >= 0 {
+		writeErr(w, http.StatusConflict, "当前版本不低于最新正式版，无需更新")
+		return
+	}
+	delivery := "web"
+	if s.desktopSession != nil {
+		delivery = "desktop"
+	}
+	if selfupdate.InDocker() || (delivery == "desktop" && runtime.GOOS != "windows") {
+		writeErr(w, http.StatusConflict, "当前部署需要通过镜像或系统安装器升级")
+		return
+	}
+	if s.updateStopping.Load() {
+		writeErr(w, http.StatusConflict, "正在准备重启")
+		return
+	}
+	if _, ok := selfupdate.ReleaseDownload(rel, delivery, runtime.GOOS, runtime.GOARCH); !ok {
+		writeErr(w, http.StatusConflict, "最新发行版缺少本平台完整发布包")
+		return
+	}
+	if !updHub.begin(rel.TagName) {
+		writeErr(w, http.StatusConflict, "更新已在下载或已准备好，请勿重复操作")
+		return
+	}
+	started := s.startBackground(func() {
+		ctx, cancel := context.WithTimeout(s.ctx, 30*time.Minute)
+		defer cancel()
+		err := selfupdate.StageDelivery(ctx, client, rel, BuildVersion, delivery, updHub.publish)
+		updHub.finish(err)
+	})
+	if !started {
+		updHub.finish(fmt.Errorf("服务正在关闭"))
+		writeErr(w, http.StatusServiceUnavailable, "服务正在关闭")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "target": rel.TagName})
 }
 
 // updateRollback 不再替换文件，回退由用户使用独立备份完成。

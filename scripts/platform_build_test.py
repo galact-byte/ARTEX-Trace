@@ -146,6 +146,29 @@ class PlatformPackagingTests(unittest.TestCase):
                 self.assertEqual(info["CFBundleVersion"], bundle_version)
                 self.assertEqual(info["CFBundleGetInfoString"], version)
 
+    def test_update_manifest_excludes_data_configuration_and_runtimes(self):
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            entries = ("artex", "LICENSE", "skills/builtin/SKILL.md", "licenses/component.txt", "config.json", "data/portable-postgres/keep", "pgsql/bin/postgres", "start.sh")
+            for name in entries:
+                filename = root / name
+                filename.parent.mkdir(parents=True, exist_ok=True)
+                filename.write_bytes(name.encode("utf-8"))
+            build.write_update_manifest(root, "v0.5.3", "web", "linux", "amd64")
+            manifest = json.loads((root / "update-manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual((manifest["version"], manifest["delivery"], manifest["os"], manifest["arch"]), ("v0.5.3", "web", "linux", "amd64"))
+            self.assertEqual((manifest["schema_epoch"], manifest["runtime_epoch"]), (1, 1))
+            self.assertEqual({entry["path"] for entry in manifest["files"]}, set(entries[:4]))
+            for entry in manifest["files"]:
+                body = (root / entry["path"]).read_bytes()
+                self.assertEqual(entry["sha256"], hashlib.sha256(body).hexdigest())
+                self.assertEqual(entry["size"], len(body))
+            first = (root / "update-manifest.json").read_bytes()
+            build.write_update_manifest(root, "v0.5.3", "web", "linux", "amd64")
+            self.assertEqual((root / "update-manifest.json").read_bytes(), first)
+
     def test_runtime_must_include_its_license(self):
         with tempfile.TemporaryDirectory() as temp:
             source = pathlib.Path(temp)

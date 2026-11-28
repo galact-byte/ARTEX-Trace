@@ -28,7 +28,8 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 const release = "https://github.com/galact-byte/ARTEX-Trace/releases/tag/v0.5.1";
 const base = {
   current: "v0.5.0", latest: "v0.5.1", mode: "binary", delivery: "desktop", os: "windows", arch: "amd64",
-  repo: "galact-byte/ARTEX-Trace", has_backup: false, apply_supported: false, updatable: false,
+  repo: "galact-byte/ARTEX-Trace", has_backup: false, apply_supported: true, updatable: true,
+  progress: { phase: "idle", percent: -1, message: "" }, updating: false,
   has_update: true, comparable: true, asset_available: true, asset: "artex-v0.5.1-desktop-windows-amd64.zip",
   download_url: `${release.replace("/tag/", "/download/")}/artex-v0.5.1-desktop-windows-amd64.zip`,
   html_url: release, notes: "## 更新说明\n\n这是界面回归用的模拟发行说明，不代表已经发布。",
@@ -37,6 +38,9 @@ const cases = [
   ...[1440, 390].flatMap((width) => ["light", "dark"].map((theme) => ({ name: `desktop-${width}-${theme}`, width, theme }))),
   { name: "tablet-768", width: 768 },
   { name: "web-download", patch: { delivery: "web", os: "linux", asset: "artex-v0.5.1-web-linux-amd64.tar.gz", download_url: `${release.replace("/tag/", "/download/")}/artex-v0.5.1-web-linux-amd64.tar.gz` } },
+  { name: "legacy-download", patch: { apply_supported: false, updatable: false } },
+  { name: "staged-after-refresh", patch: { progress: { phase: "staged", percent: 100, message: "新版已下载，空闲后可确认重启更新" } } },
+  { name: "download-failed", patch: { progress: { phase: "failed", percent: -1, message: "更新失败", error: "SHA-256 不匹配" } } },
   { name: "missing-platform", patch: { os: "darwin", arch: "arm64", asset_available: false, download_url: "" }, expected: "暂未提供" },
   { name: "up-to-date", patch: { current: "v0.5.1", has_update: false }, expected: "当前版本不低于最新正式版" },
   { name: "development-build", patch: { current: "dev", comparable: false, has_update: false, reason: "当前为开发构建，请查看最新正式版" }, expected: "当前为开发构建" },
@@ -56,6 +60,7 @@ try {
     const requests = [];
     let fixture = { ...base, ...scenario.patch };
     let status = scenario.status ?? 200;
+    let restartBlocked = true;
     let resume = null;
     let pause = null;
     page.on("pageerror", (error) => errors.push(error.message));
@@ -74,6 +79,14 @@ try {
         body = status === 200 ? { ...fixture } : { error: "测试服务暂时不可用" };
         code = status;
         if (pause) await pause;
+      } else if (url.pathname === "/api/update/apply") {
+        assert.equal(request.method(), "POST");
+        fixture = { ...fixture, updating: false, progress: { phase: "staged", percent: 100, version: fixture.latest, message: "新版已下载，空闲后可确认重启更新" } };
+        code = 202; body = { ok: true, target: fixture.latest };
+      } else if (url.pathname === "/api/update/restart") {
+        assert.equal(request.method(), "POST");
+        code = restartBlocked ? 409 : 202;
+        body = restartBlocked ? { error: "任务或会话仍在运行；新版已下载，请等待完成或暂停任务后重启" } : { ok: true };
       } else if (url.pathname === "/api/health") {
         body = { ok: true, service: "artex", version: "v0.5.0" };
       } else if (url.pathname === "/api/intercept/pending") {
@@ -93,10 +106,12 @@ try {
       }
       const text = await page.$eval("#version-update", (card) => card.innerText);
       assert(text.includes(scenario.expected ?? "发现新版本 v0.5.1"), text);
-      assert(!text.includes("安装并重启") && !text.includes("回滚"));
+      assert(!text.includes("回滚"));
+      if (scenario.name === "staged-after-refresh") assert(text.includes("重启并更新"));
+      if (scenario.name === "download-failed") assert(text.includes("SHA-256 不匹配"));
       const links = await page.$$eval("#version-update a", (items) => items.map((item) => ({ text: item.textContent.trim(), href: item.href })));
       const download = links.find((item) => item.text.startsWith("下载"));
-      const downloadable = !scenario.status && !fixture.error && fixture.has_update && fixture.asset_available && fixture.mode !== "docker";
+      const downloadable = !scenario.status && !fixture.error && fixture.has_update && fixture.asset_available && fixture.mode !== "docker" && !fixture.updatable;
       assert.equal(Boolean(download), downloadable, scenario.name);
       if (download) {
         assert.equal(download.href, fixture.download_url);
@@ -129,9 +144,9 @@ try {
       if (scenario.name === "desktop-1440-light") {
         fixture = { ...base, error: "模拟检查失败" };
         pause = new Promise((resolve) => { resume = resolve; });
-        await page.$eval("#version-update button", (button) => button.click());
+        await page.$eval('#version-update button[data-action="check"]', (button) => button.click());
         await page.waitForFunction(() => document.querySelector('#version-update [aria-busy="true"]'));
-        assert.equal(await page.$eval("#version-update button", (button) => button.disabled), true);
+        assert.equal(await page.$eval('#version-update button[data-action="check"]', (button) => button.disabled), true);
         assert.equal((await page.$$("#version-update a[href*='/download/']")).length, 0);
         resume();
         pause = null;
@@ -139,12 +154,24 @@ try {
         assert.equal((await page.$$("#version-update a[href*='/download/']")).length, 0);
         assert.equal((await page.$$("#version-update details")).length, 0);
         fixture = { ...base };
-        await page.$eval("#version-update button", (button) => button.click());
-        await page.waitForFunction(() => document.querySelector("#version-update a[href*='/download/']"));
+        await page.$eval('#version-update button[data-action="check"]', (button) => button.click());
+        await page.waitForSelector('#version-update button[data-action="apply"]');
         assert.equal(requests.filter((item) => item.force === "1").length, 2);
       }
       assert.deepEqual(errors, [], `${scenario.name}: browser errors`);
-      assert(requests.every((item) => item.method === "GET" && !/apply|rollback/.test(item.path)));
+      if (scenario.name === "desktop-1440-light" || scenario.name === "web-download") {
+        await page.click('#version-update button[data-action="apply"]');
+        await page.waitForSelector('#version-update button[data-action="restart"]');
+        await page.click('#version-update button[data-action="restart"]');
+        await page.waitForFunction(() => document.querySelector('#version-update [role="alert"]')?.innerText.includes("任务或会话仍在运行"));
+        assert(await page.$('#version-update button[data-action="restart"]'));
+        await page.screenshot({ path: path.join(evidence, `${scenario.name}-busy.png`) });
+        restartBlocked = false;
+        await page.click('#version-update button[data-action="restart"]');
+        await page.waitForFunction(() => document.querySelector('#version-update')?.innerText.includes("正在重启"));
+        await page.screenshot({ path: path.join(evidence, `${scenario.name}-restarting.png`) });
+      }
+      assert(requests.every((item) => item.method === "GET" || (item.method === "POST" && /\/update\/(apply|restart)$/.test(item.path))));
       results.push({ name: scenario.name, passed: true, geometry, fonts, requests });
       console.log(`PASS ${scenario.name}`);
     } catch (error) {

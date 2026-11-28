@@ -22,6 +22,7 @@ import (
 	"github.com/Autumn-27/artex/internal/backend"
 	"github.com/Autumn-27/artex/internal/desktop"
 	"github.com/Autumn-27/artex/internal/portablepg"
+	"github.com/Autumn-27/artex/internal/startuptrace"
 	"github.com/Autumn-27/artex/selfupdate"
 	"github.com/Autumn-27/artex/server"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -58,6 +59,13 @@ func runDesktop(dataDir, proxy string) int {
 	action, state := selfupdate.Bootstrap()
 	server.SetBootUpdateState(state)
 	if action == selfupdate.Restart {
+		if selfupdate.HasBundle() {
+			if err := selfupdate.RestartAfterShutdown(); err != nil {
+				desktopError(err, logPath)
+				return 1
+			}
+			return 0
+		}
 		return relaunchDesktop()
 	}
 
@@ -68,6 +76,7 @@ func runDesktop(dataDir, proxy string) int {
 	var startupMu sync.Mutex
 	var closing bool
 	var closeOnce sync.Once
+	var closeErr error
 	var code atomic.Int32
 	stop := func() {
 		closeOnce.Do(func() {
@@ -81,11 +90,13 @@ func runDesktop(dataDir, proxy string) int {
 				defer cancel()
 				if err := service.Close(closeCtx); err != nil {
 					log.Printf("[desktop] shutdown: %v", err)
+					closeErr = err
 				}
 			}
 			if database != nil {
 				if err := database.Close(); err != nil {
 					log.Printf("[desktop] database shutdown: %v", err)
+					closeErr = err
 				}
 			}
 			log.Println("[desktop] shutdown complete")
@@ -146,12 +157,16 @@ func runDesktop(dataDir, proxy string) int {
 				proxy = "127.0.0.1:0"
 			}
 			var dsn string
+			finishResources := startuptrace.Begin("desktop.resources")
 			err = desktop.PrepareResources(config.BaseDir(), config.ResourceDir())
+			finishResources(err)
 			if err == nil {
 				if configured, _, configErr := config.PostgresDSN(); configErr == nil {
 					dsn = configured
 				} else {
+					finishDatabase := startuptrace.Begin("desktop.portable_database")
 					database, err = portablepg.Start(ctx, filepath.Join(config.ResourceDir(), "pgsql", "bin"), filepath.Join(dataDir, "portable-postgres"))
+					finishDatabase(err)
 					if err == nil {
 						dsn = database.DSN
 					}
@@ -159,7 +174,7 @@ func runDesktop(dataDir, proxy string) int {
 			}
 			if err == nil {
 				service, err = desktop.Start(ctx, backend.Options{
-					DataDir: dataDir, Proxy: proxy, SkillDir: config.SkillDir(), KeyDir: config.BaseDir(), DatabaseDSN: dsn,
+					DataDir: dataDir, Proxy: proxy, SkillDir: config.SkillDir(), KeyDir: config.BaseDir(), DatabaseDSN: dsn, AutomaticUpdates: true,
 				})
 			}
 			if err != nil {
@@ -175,6 +190,7 @@ func runDesktop(dataDir, proxy string) int {
 				if ctx.Err() == nil {
 					window.SetTitle("ARTEX Trace")
 					window.SetURL(service.LaunchURL)
+					log.Printf("[startup] stage=desktop.navigation status=requested")
 				}
 			})
 			settle := time.AfterFunc(selfupdate.SettleDelay, selfupdate.Settle)
@@ -199,7 +215,18 @@ func runDesktop(dataDir, proxy string) int {
 		code.Store(1)
 	}
 	stop()
+	if closeErr != nil {
+		desktopError(fmt.Errorf("服务或数据库未安全关闭，未执行更新: %w", closeErr), logPath)
+		return 1
+	}
 	if code.Load() == selfupdate.ExitRestart {
+		if selfupdate.HasBundle() {
+			if err := selfupdate.RestartAfterShutdown(); err != nil {
+				desktopError(err, logPath)
+				return 1
+			}
+			return 0
+		}
 		return relaunchDesktop()
 	}
 	return int(code.Load())
