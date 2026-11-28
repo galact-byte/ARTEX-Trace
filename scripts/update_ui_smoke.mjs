@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const require = createRequire(path.join(root, "skills/api-recon/scripts/package.json"));
+const puppeteer = require("puppeteer-core");
+const web = path.join(root, "web/out");
+const evidence = path.resolve(process.argv[2] ?? "update-ui-evidence");
+await mkdir(evidence, { recursive: true });
+const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
+const server = createServer(async (request, response) => {
+  try {
+    const pathname = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
+    const filename = path.resolve(web, `.${pathname.endsWith("/") ? `${pathname}index.html` : pathname}`);
+    if (!filename.startsWith(`${web}${path.sep}`)) throw new Error("Invalid path");
+    response.setHeader("Content-Type", mime[path.extname(filename)] ?? "application/octet-stream");
+    response.end(await readFile(filename));
+  } catch {
+    response.writeHead(404).end("Not found");
+  }
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const origin = `http://127.0.0.1:${server.address().port}`;
+const release = "https://github.com/galact-byte/ARTEX-Trace/releases/tag/v0.5.1";
+const base = {
+  current: "v0.5.0", latest: "v0.5.1", mode: "binary", delivery: "desktop", os: "windows", arch: "amd64",
+  repo: "galact-byte/ARTEX-Trace", has_backup: false, apply_supported: false, updatable: false,
+  has_update: true, comparable: true, asset_available: true, asset: "artex-v0.5.1-desktop-windows-amd64.zip",
+  download_url: `${release.replace("/tag/", "/download/")}/artex-v0.5.1-desktop-windows-amd64.zip`,
+  html_url: release, notes: "## 更新说明\n\n这是界面回归用的模拟发行说明，不代表已经发布。",
+};
+const cases = [
+  ...[1440, 390].flatMap((width) => ["light", "dark"].map((theme) => ({ name: `desktop-${width}-${theme}`, width, theme }))),
+  { name: "tablet-768", width: 768 },
+  { name: "web-download", patch: { delivery: "web", os: "linux", asset: "artex-v0.5.1-web-linux-amd64.tar.gz", download_url: `${release.replace("/tag/", "/download/")}/artex-v0.5.1-web-linux-amd64.tar.gz` } },
+  { name: "missing-platform", patch: { os: "darwin", arch: "arm64", asset_available: false, download_url: "" }, expected: "暂未提供" },
+  { name: "up-to-date", patch: { current: "v0.5.1", has_update: false }, expected: "当前版本不低于最新正式版" },
+  { name: "development-build", patch: { current: "dev", comparable: false, has_update: false, reason: "当前为开发构建，请查看最新正式版" }, expected: "当前为开发构建" },
+  { name: "docker", patch: { mode: "docker", delivery: "web" }, expected: "不要在容器内替换程序" },
+  { name: "github-error", patch: { error: "GitHub API 暂时不可用" }, expected: "检查更新未完成" },
+  { name: "http-error", status: 503, expected: "检查更新未完成" },
+];
+const results = [];
+let browser;
+try {
+  assert(process.env.CHROMIUM_PATH, "CHROMIUM_PATH must identify an installed Chromium browser");
+  browser = await puppeteer.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+  for (const scenario of cases) {
+    const context = await browser.createBrowserContext();
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    let fixture = { ...base, ...scenario.patch };
+    let status = scenario.status ?? 200;
+    let resume = null;
+    let pause = null;
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.setViewport({ width: scenario.width ?? 1440, height: 1080, deviceScaleFactor: 1 });
+    await page.evaluateOnNewDocument(() => {
+      sessionStorage.setItem("artex_desktop_session", "a".repeat(64));
+    });
+    await page.setRequestInterception(true);
+    page.on("request", async (request) => {
+      const url = new URL(request.url());
+      if (!url.pathname.startsWith("/api/")) return request.continue();
+      requests.push({ method: request.method(), path: url.pathname, force: url.searchParams.get("force") });
+      let body = {};
+      let code = 200;
+      if (url.pathname === "/api/update/check") {
+        body = status === 200 ? { ...fixture } : { error: "测试服务暂时不可用" };
+        code = status;
+        if (pause) await pause;
+      } else if (url.pathname === "/api/health") {
+        body = { ok: true, service: "artex", version: "v0.5.0" };
+      } else if (url.pathname === "/api/intercept/pending") {
+        body = [];
+      } else {
+        assert.equal(url.pathname, "/api/settings", `Unexpected API: ${url.pathname}`);
+      }
+      await request.respond({ status: code, contentType: "application/json", body: JSON.stringify(body) });
+    });
+    try {
+      await page.goto(`${origin}/system/settings/`, { waitUntil: "networkidle0", timeout: 30000 });
+      await page.waitForSelector("#version-update");
+      await page.waitForFunction(() => document.querySelector('#version-update [aria-busy="false"]'), { timeout: 15000 });
+      if (scenario.theme === "dark") {
+        await page.click('button[aria-label="Current theme: light. Click to cycle themes"]');
+        await page.waitForFunction(() => document.documentElement.classList.contains("dark"));
+      }
+      const text = await page.$eval("#version-update", (card) => card.innerText);
+      assert(text.includes(scenario.expected ?? "发现新版本 v0.5.1"), text);
+      assert(!text.includes("安装并重启") && !text.includes("回滚"));
+      const links = await page.$$eval("#version-update a", (items) => items.map((item) => ({ text: item.textContent.trim(), href: item.href })));
+      const download = links.find((item) => item.text.startsWith("下载"));
+      const downloadable = !scenario.status && !fixture.error && fixture.has_update && fixture.asset_available && fixture.mode !== "docker";
+      assert.equal(Boolean(download), downloadable, scenario.name);
+      if (download) {
+        assert.equal(download.href, fixture.download_url);
+        assert.equal(download.text, fixture.delivery === "desktop" ? "下载桌面客户端" : "下载Web 服务端");
+      }
+      assert(links.some((item) => item.text === "发行页面" && item.href.startsWith("https://github.com/galact-byte/ARTEX-Trace/releases")));
+      if (!scenario.status && !fixture.error) {
+        await page.click("#version-update summary");
+        await page.waitForFunction(() => document.querySelector("#version-update details[open]")?.innerText.includes("模拟发行说明"));
+      }
+      const geometry = await page.$eval("#version-update", (card) => {
+        const box = card.getBoundingClientRect();
+        const controls = [...card.querySelectorAll("button, a")].map((item) => item.getBoundingClientRect());
+        return { overflow: document.documentElement.scrollWidth > window.innerWidth + 1, outside: controls.some((item) => item.left < box.left - 1 || item.right > box.right + 1), theme: document.documentElement.classList.contains("dark") ? "dark" : "light" };
+      });
+      assert.equal(geometry.overflow, false, `${scenario.name}: horizontal page overflow`);
+      assert.equal(geometry.outside, false, `${scenario.name}: controls escape card`);
+      assert.equal(geometry.theme, scenario.theme ?? "light");
+      await page.$eval("#version-update", (card) => card.scrollIntoView({ block: "start" }));
+      await page.screenshot({ path: path.join(evidence, `${scenario.name}.png`) });
+      if (scenario.name === "desktop-1440-light") {
+        fixture = { ...base, error: "模拟检查失败" };
+        pause = new Promise((resolve) => { resume = resolve; });
+        await page.$eval("#version-update button", (button) => button.click());
+        await page.waitForFunction(() => document.querySelector('#version-update [aria-busy="true"]'));
+        assert.equal(await page.$eval("#version-update button", (button) => button.disabled), true);
+        assert.equal((await page.$$("#version-update a[href*='/download/']")).length, 0);
+        resume();
+        pause = null;
+        await page.waitForFunction(() => document.querySelector("#version-update [role=alert]")?.innerText.includes("模拟检查失败"));
+        assert.equal((await page.$$("#version-update a[href*='/download/']")).length, 0);
+        assert.equal((await page.$$("#version-update details")).length, 0);
+        fixture = { ...base };
+        await page.$eval("#version-update button", (button) => button.click());
+        await page.waitForFunction(() => document.querySelector("#version-update a[href*='/download/']"));
+        assert.equal(requests.filter((item) => item.force === "1").length, 2);
+      }
+      assert.deepEqual(errors, [], `${scenario.name}: browser errors`);
+      assert(requests.every((item) => item.method === "GET" && !/apply|rollback/.test(item.path)));
+      results.push({ name: scenario.name, passed: true, geometry, requests });
+      console.log(`PASS ${scenario.name}`);
+    } catch (error) {
+      await page.screenshot({ path: path.join(evidence, `${scenario.name}-failure.png`) });
+      results.push({ name: scenario.name, passed: false, error: error.stack, browserErrors: errors, requests });
+      throw error;
+    } finally {
+      resume?.();
+      await context.close();
+    }
+  }
+} finally {
+  await writeFile(path.join(evidence, "results.json"), JSON.stringify({ scope: "Exported production frontend with simulated HTTP API responses; not native desktop acceptance", cases: results }, null, 2));
+  await browser?.close();
+  await new Promise((resolve) => server.close(resolve));
+}
+console.log(`Verified ${results.length} rendered update scenarios, including forced retry and loading/error recovery.`);

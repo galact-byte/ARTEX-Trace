@@ -14,7 +14,7 @@ on:
       phase:
         description: Validation phase
         type: choice
-        options: [contracts, update-check, verify-runtime, full]
+        options: [contracts, update-check, update-ui, verify-runtime, full]
         default: full
 
 permissions:
@@ -95,7 +95,7 @@ jobs:
           retention-days: 14
 
   frontend:
-    if: inputs.phase == 'full' || contains(github.event.head_commit.message, '[build-platforms]')
+    if: inputs.phase == 'full' || inputs.phase == 'update-ui' || contains(github.event.head_commit.message, '[build-platforms]')
     needs: contracts
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -121,7 +121,42 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  update-ui:
+    if: inputs.phase == 'update-ui'
+    needs: [contracts, frontend]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: skills/api-recon/scripts/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: shared-frontend
+          path: web/out
+      - name: Verify frontend revision and restore browser driver
+        run: |
+          test "$(cat web/out/SOURCE_REVISION)" = "$GITHUB_SHA"
+          npm --prefix skills/api-recon/scripts ci --no-audit --no-fund
+      - name: Render update states using installed Chromium and simulated API
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome-stable || command -v google-chrome || command -v chromium)"
+          test -x "$CHROMIUM_PATH"
+          node scripts/update_ui_smoke.mjs "$RUNNER_TEMP/update-ui-evidence"
+      - name: Save rendered update evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: update-ui-evidence
+          path: ${{ runner.temp }}/update-ui-evidence
+          retention-days: 7
+          if-no-files-found: error
+
   native:
+    if: inputs.phase == 'full' || contains(github.event.head_commit.message, '[build-platforms]')
     needs: [contracts, frontend]
     strategy:
       fail-fast: false
