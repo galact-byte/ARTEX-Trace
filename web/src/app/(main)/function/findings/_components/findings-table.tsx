@@ -16,6 +16,7 @@ import {
 
 import { CopyButton } from "@/components/copy-button";
 import { Markdown } from "@/components/markdown";
+import { FindingVerification } from "@/components/finding-verification";
 import { StatusBadge } from "@/components/status-badge";
 import {
   AlertDialog,
@@ -213,6 +214,7 @@ export function FindingsTable({
                       <span className="truncate font-medium">{f.name || f.vulnclass || "未分类"}</span>
                     )}
                     <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
+                    <FindingVerification finding={f} />
                     <Badge variant="outline">流量证据 {f.traffic_count ?? 0} 条</Badge>
                   </div>
                 </TableCell>

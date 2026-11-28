@@ -221,7 +221,16 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 
 func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	ctx = llmrec.WithTaskID(ctx, r.taskID)
-	return streamTaskLLM(ctx, r.taskID, req, r.streamHooks())
+	return func(yield func(llm.StreamEvent, error) bool) {
+		for event, err := range streamTaskLLM(ctx, r.taskID, req, r.streamHooks()) {
+			if err != nil {
+				r.s.handleBudgetStop(r.taskID, err)
+			}
+			if !yield(event, err) {
+				return
+			}
+		}
+	}
 }
 
 // Complete is the non-streaming counterpart of Stream. A non-streaming call is
@@ -231,7 +240,9 @@ func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) 
 // streaming path needs is unnecessary here).
 func (r *taskLLMRuntime) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	ctx = llmrec.WithTaskID(ctx, r.taskID)
-	return completeTaskLLM(ctx, r.taskID, req, r.streamHooks())
+	msg, stop, usage, err := completeTaskLLM(ctx, r.taskID, req, r.streamHooks())
+	r.s.handleBudgetStop(r.taskID, err)
+	return msg, stop, usage, err
 }
 
 func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest, hooks taskLLMStreamHooks) (llm.Message, string, llm.Usage, error) {
@@ -429,7 +440,7 @@ func sameProviderRetryPolicy(r agent.RetryConfig) (retries int, backoff func(int
 //   - 上下文过长:相同请求重放也没用,交给 harness 的 reactive 压缩兜底
 //   - 4xx 确定性拒绝(400/401/403/404/422):到哪个 provider 都一样会失败
 func isRetryableStreamError(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, db.ErrBudgetExceeded) {
 		return false
 	}
 	if isQuotaExhaustedError(err) {

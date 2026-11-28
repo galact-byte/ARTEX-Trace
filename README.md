@@ -1,8 +1,10 @@
 <div align="center">
 
-# ARTEX
+# ARTEX Trace
 
-AI 自主渗透测试系统（Go 后端 + Next.js 前端）
+基于 ARTEX 0.3.15 独立演进的 AI 安全测试工作台（Go 后端 + Next.js 前端）。保留原项目来源与许可证，不整体跟随其他分支升级。
+
+Windows 版本提供自带 PostgreSQL 的独立窗口客户端，以及附带 WebView2 运行时的完整离线包；下载和使用方式见下方“Windows 客户端”。
 
 
 🌐 **在线 Demo**： [https://artex-demo.vercel.app/](https://artex-demo.vercel.app/)
@@ -62,14 +64,30 @@ AI 自主渗透测试系统（Go 后端 + Next.js 前端）
 
 ---
 
-## 安装
+## Windows 客户端
+
+[ARTEX Trace Releases](https://github.com/galact-byte/ARTEX-Trace/releases) 提供 Windows amd64 独立窗口客户端。标准包自带 PostgreSQL，使用机器已有的 Microsoft Edge WebView2 Runtime；完整离线包同时携带固定版本 WebView2，适合离线环境。服务器部署仍保留 Web 访问方式。
+
+1. 下载 `artex-<版本>-windows-amd64.zip`；没有安装 WebView2 的机器下载带 `-offline` 后缀的包，并阅读 [第三方组件许可](THIRD_PARTY_NOTICES.md)。
+2. 完整解压到可写目录，双击 `artex.exe`。首次启动会在软件自己的 `data` 目录创建数据库、浏览器数据和状态，不需要安装 PostgreSQL，也不需要另外启动服务。
+3. 按登录页设置管理员密码，再在界面配置模型。关闭窗口会停止任务和数据库；重新打开后保留已有数据、登录来源和主题。遇到端口冲突会自动更换本机端口，此时需要重新登录。
+
+当前真实验收环境为 Windows 11 x64。Windows 10 使用固定版本 WebView2 还需按 [微软部署说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution) 设置运行时目录权限，程序不会自行修改这些系统权限；尚未完成 Windows 10 真机验收。
+
+任务可以设置 Token 预算，预算用尽后暂停；重启继续计量，异常中断的调用可能保留“未知消耗”，需要核对后处理。预算控制的是模型用量，不是精确的金额账单。漏洞列表、详情和导出区分“线索／待核实／已复验”，其中“已复验”来自对应当前证据的 Agent 复测，仍需人工复核。任务详情显示最后一条已保存进展，方便重开后判断是否继续。
+
+目前主要提供 Web 与接口工作台能力，服务器检查依赖已配置的工具与执行环境。Android/iOS App 和小程序的设备控制、安装包分析及运行环境专项能力仍在后续计划中；取得请求样本后测试后端接口不代表完整支持这些客户端。
+
+升级前关闭程序并备份整个旧目录。把新包解压到新目录，再迁移 `data`、`jwt.key`、自定义 `config.json` 和自行维护的 skills，保留一份旧目录用于回退。此方式只适用于本项目使用相同 PostgreSQL 大版本的便携包；外部数据库或其他分支的数据需使用 PostgreSQL 逻辑导出和导入，不能直接复制不同大版本的数据库目录。当前内置在线更新仍指向原上游，ARTEX Trace 客户端请使用本仓库 Release 手动升级。
+
+## 服务器安装
 
 > 依赖数据库 **PostgreSQL**；探索需配置 **LLM**（`ANTHROPIC_API_KEY` 或 `OPENAI_API_KEY`，也可在 UI 里配）。
 
 ### 方式一：一键安装脚本（推荐）
 
 ```bash
-git clone https://github.com/Autumn-27/ARTEX.git
+git clone https://github.com/Hinln/ARTEX.git
 cd ARTEX
 ./install.sh
 ```
@@ -84,7 +102,7 @@ cd ARTEX
 ### 方式二：Docker Compose（手动）
 
 ```bash
-git clone https://github.com/Autumn-27/ARTEX.git
+git clone https://github.com/Hinln/ARTEX.git
 cd ARTEX
 cp .env.example .env          # 填 POSTGRES_PASSWORD、可选 ANTHROPIC_API_KEY
 docker compose up -d          # 拉取 autumn27/artex 镜像 + postgres
@@ -100,7 +118,7 @@ docker compose up -d          # 拉取 autumn27/artex 镜像 + postgres
 
 ### 方式三：下载预编译二进制（Releases）
 
-到 [Releases](https://github.com/Autumn-27/ARTEX/releases) 下载对应平台的 zip，解压后得到 `artex` + `start.sh`（Windows 为 `start.bat`）+ `skills/` + `config.example.json`：
+到 [Releases](https://github.com/Hinln/ARTEX/releases) 下载对应平台的 zip，解压后得到 `artex` + `start.sh`（Windows 为 `start.bat`）+ `skills/` + `config.example.json`：
 
 ```bash
 cp config.example.json config.json   # 填好 database 连接
@@ -121,6 +139,37 @@ cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 ./start.sh
 ```
+
+### Windows 原生构建
+
+已安装 Go（满足 `go.mod` 要求）和 Node.js 的开发者，在 CMD 中执行以下命令即可构建，不需要 PowerShell、Git Bash、rsync、zip 或 UPX。BAT 入口调用项目内的 Go 标准库构建器：
+
+```bat
+build-windows.bat
+```
+
+默认仅使用本机已有依赖，不下载 Go 模块或自动切换 Go 工具链。缺依赖时会失败并提示；需要恢复依赖时，明确传入 `-restore`（会执行 npm 安装，并允许 Go 按本机配置获取依赖）：
+
+```bat
+build-windows.bat -restore
+```
+
+已有 `server/webui/dist/index.html` 时，可用 `-skip-frontend` 复用导出资源。默认版本为 `dev-trace`，构建器拒绝覆盖同名发布包；每个包均写入 `dist/SHA256SUMS`。
+
+桌面包需要带许可证的 PostgreSQL 官方 Windows 二进制目录，完整离线包另需 WebView2 固定版本运行时及微软许可文件。版本、官方分发地址与校验方式见 `scripts/windows-runtimes.json`；发布工作流自动准备这些组件，本地构建复用已下载并核对来源的目录：
+
+```bat
+build-windows.bat -version v0.4.2 -postgres-dir E:\runtimes\pgsql
+build-windows.bat -version v0.4.2 -skip-frontend -postgres-dir E:\runtimes\pgsql -webview-dir E:\runtimes\webview2
+```
+
+标准包为 `dist/artex-v0.4.2-windows-amd64.zip`，离线包带 `-offline` 后缀。包内只携带运行时程序和许可证，不带现有数据库、口令或登录数据。使用 `-server` 可以构建不带窗口和便携数据库的服务器程序，此模式仍需配置外部 PostgreSQL。
+
+`start.bat` 保留正常退出和更新重启协议；普通崩溃最多自动重启三次，之后保留最后退出码停止，避免配置错误无限循环。含感叹号的路径与参数不会再因延迟展开被吞掉。
+
+这里的 CMD 化指构建和启动入口；Agent 在 Windows 上由 norma SDK 使用 PowerShell。自定义命令参数按实际 shell 转义，含单引号等字面参数已做回归；这不意味着所有 Linux 工具都能在 Windows 原生运行。
+
+本分支当前源码的在线更新源仍为 `Hinln/ARTEX`，尚未切换至 ARTEX Trace。仓库改名不代表已建立本项目的发布更新链路；开发构建不能用于验证正式版在线升级。
 
 ### 方式五：构建跨平台 Release 压缩包
 
@@ -143,6 +192,21 @@ ARTEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 ## 更新升级
 
 > 升级只换程序、不动数据：Postgres 数据卷 `pgdata`、`./data`（jwt.key / SQLite 等）、`./skills` 都会保留。**数据库迁移无需手动执行**——`artex` 每次启动会幂等重跑 `schema.sql`（含 `ADD COLUMN` / `CREATE INDEX IF NOT EXISTS`），即“重启即迁移”。升级前仍建议先备份 `./data` 与数据库。
+
+### 本仓库的私有 Release 更新源
+
+页面一键更新固定从 [Hinln/ARTEX Releases](https://github.com/Hinln/ARTEX/releases) 检查和下载版本。克隆或通过 Git 更新源码也使用 `Hinln/ARTEX`；原项目的 Go module 路径保持不变。
+
+这是私有仓库。请为运行 ARTEX 的后端进程设置 `ARTEX_UPDATE_GITHUB_TOKEN`，令牌只需本仓库的 **Contents: read** 权限。令牌由后端用于查询 Release 和下载附件，不发送给浏览器，也不要提交到 Git。
+
+```bash
+# 先在当前 shell 或服务环境中安全设置 ARTEX_UPDATE_GITHUB_TOKEN
+./start.sh
+```
+
+本地直接启动时，`start.sh` 不会自动读取 `.env`；必须将变量导出到进程环境。Docker Compose 部署则可在未纳入 Git 的 `.env` 中填写该变量，并重建 artex 容器；镜像需要包含本分支的更新代码，旧版镜像不会因此切换升级源。
+
+需要先在该上游仓库发布非 draft、非 prerelease 的正式 Release，并附上 `artex-<版本>-<os>-<arch>.zip` 和 `SHA256SUMS`，页面才能提供可安装更新。ARTEX Trace 的 Windows 发布工作流仅为本仓库生成标准包、离线包与校验清单，不会自动改变内置更新源；客户端请按上文手动迁移升级。
 
 ### 方式一：页面一键更新（推荐）
 
@@ -182,7 +246,7 @@ docker image prune -f          # 清理旧镜像（可选）
 
 ### 方式四：预编译二进制（Releases）
 
-到 [Releases](https://github.com/Autumn-27/ARTEX/releases) 下载新版本 zip，停掉旧进程后覆盖 `artex` 与 `skills/`（保留你的 `config.json` 与 `data/`），重启即可：
+到 [Releases](https://github.com/Hinln/ARTEX/releases) 下载新版本 zip，停掉旧进程后覆盖 `artex` 与 `skills/`（保留你的 `config.json` 与 `data/`），重启即可：
 
 ```bash
 cp -r <解压目录>/skills ./ && cp <解压目录>/artex ./
@@ -203,7 +267,7 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 
 ## 配置
 
-**数据库**（`config.json`，或用环境变量 `ARTEX_PG_DSN` 覆盖）：
+**数据库**（服务器模式使用 `config.json`，或用环境变量 `ARTEX_PG_DSN` 覆盖；默认桌面客户端自动管理独立的便携数据库，无需填写）：
 
 ```json
 {

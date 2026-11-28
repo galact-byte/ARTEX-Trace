@@ -106,6 +106,8 @@ import type {
   WorkspaceListing,
 } from "@/lib/types";
 
+import type { TaskTokenBudget } from "@/lib/types";
+
 function getToken(): string | null {
   if (typeof window === "undefined") return null;
   return localStorage.getItem("artex_token");
@@ -233,6 +235,9 @@ function interceptPageQuery(page: number, size: number, filter: InterceptApprova
 }
 
 export const api = {
+  taskTokenBudget: (id: string) => http<TaskTokenBudget>(`/tasks/${encodeURIComponent(id)}/budget`),
+  updateTaskTokenBudget: (id: string, limit: number) => http<TaskTokenBudget>(`/tasks/${encodeURIComponent(id)}/budget`, {method: "PUT", body: JSON.stringify({limit})}),
+  reconcileTaskTokenBudget: (id: string) => http<TaskTokenBudget>(`/tasks/${encodeURIComponent(id)}/budget/reconcile`, {method: "POST", body: JSON.stringify({acknowledge: true})}),
   // 后端应用版本号（release 时由 ldflags 注入，默认 "dev"）。
   health: () => get<{ ok: boolean; service: string; version: string }>("/health"),
 

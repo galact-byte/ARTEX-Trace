@@ -342,6 +342,11 @@ func TestCompanyScopeAttribution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpsertCompany: %v", err)
 	}
+	t.Cleanup(func() {
+		if _, err := d.Exec(`DELETE FROM companies WHERE id=$1`, cid); err != nil {
+			t.Errorf("cleanup company: %v", err)
+		}
+	})
 
 	// a pre-existing asset (inserted BEFORE any scope) — must be back-filled.
 	preID, err := as.UpsertSubdomain(UpsertSubdomainReq{Domain: sub})

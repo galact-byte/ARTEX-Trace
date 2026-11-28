@@ -1,0 +1,14 @@
+{
+  "postgresql": {
+    "version": "16.16-2",
+    "url": "https://get.enterprisedb.com/postgresql/postgresql-16.16-2-windows-x64-binaries.zip",
+    "sha256": "add1de261b150e6923266abee293f05050795e73f5356158aee4221a2170c073",
+    "verification": "EnterpriseDB published SHA-256"
+  },
+  "webview2": {
+    "version": "158.0.4370.33",
+    "url": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/ecc2761e-1380-46ee-9552-995b039e4e47/Microsoft.WebView2.FixedVersionRuntime.158.0.4370.33.x64.cab",
+    "sha256": "835da387df67797f710881f553bb6934d98f24d08e370456f48d38ed4e072b62",
+    "verification": "Valid Microsoft Corporation Authenticode signature; SHA-256 pins the verified download and is not a separately published Microsoft checksum"
+  }
+}

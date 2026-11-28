@@ -10,6 +10,7 @@ import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
+import { TaskProgress } from "@/components/task-progress";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -46,6 +47,7 @@ import { FindingsTab } from "./_tabs/findings-tab";
 import { GraphTab } from "./_tabs/graph-tab";
 import { InterceptTab } from "./_tabs/intercept-tab";
 import { OverviewTab } from "./_tabs/overview-tab";
+import { TokenBudgetControl } from "./_tabs/token-budget";
 import { ReportTab } from "./_tabs/report-tab";
 import { RetestsTab } from "./_tabs/retests-tab";
 import { SessionsTab } from "./_tabs/sessions-tab";
@@ -247,7 +249,7 @@ function TaskDetailInner() {
     Promise.all([api.task(id), api.stats(id).catch(() => null)])
       .then(([task, s]) => {
         if (taskLoadInFlight.current !== id) return;
-        const base = { ...task };
+        const base = { ...task, llm_configured: s?.llm_configured };
         const at = s?.active_task;
         if (at) {
           base.in_flight = at.in_flight;
@@ -255,6 +257,7 @@ function TaskDetailInner() {
           base.goals_met = at.goals_met;
           base.engine_mode = s?.engine_mode ?? at.engine_mode;
           base.paused = at.paused;
+          if (at.last_activity) base.last_activity_unix = Math.max(base.last_activity_unix ?? 0, at.last_activity);
         }
         setTask(base);
         setPaused(at?.paused ?? base.paused ?? false);
@@ -416,11 +419,13 @@ function TaskDetailInner() {
       </header>
 
       {/* Tab content */}
-      <div className="flex-1 p-4 lg:p-6">
+      <div className="min-w-0 flex-1 p-4 lg:p-6">
+        <TaskProgress task={task} pendingApprovals={interceptPendingCount} />
         <TabsContent value="sessions" className="mt-0">
           <SessionsTab taskId={id} />
         </TabsContent>
         <TabsContent value="overview" className="mt-0">
+          <TokenBudgetControl key={id} taskId={id} paused={paused} />
           <OverviewTab taskId={id} />
         </TabsContent>
         <TabsContent value="graph" className="mt-0">

@@ -4,6 +4,13 @@
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 
+export interface TaskTokenBudget {
+  limit: number;
+  spent: number;
+  reserved: number;
+  uncertain: number;
+}
+
 export interface Task {
   id: string;
   name?: string; // 可选任务名称;空/缺省=未命名,展示时回退到描述
@@ -19,6 +26,8 @@ export interface Task {
   completed_at?: string; // RFC3339 finish time (done/failed); "" if unfinished
   completed_unix?: number; // completed_at as unix seconds (0/undef if unfinished)
   last_activity_unix?: number; // unix seconds of the last activity (0/undef if none)
+  last_progress?: Activity;
+  llm_configured?: boolean;
   paused?: boolean;
   queued?: boolean;
   active?: boolean;
@@ -489,6 +498,11 @@ export interface FindingAsset {
 }
 
 export interface Finding {
+  verification?: {
+    tier: "clue" | "pending" | "verified";
+    retest_id?: number;
+    verdict?: "reproduced" | "fixed" | "inconclusive" | "";
+  };
   traffic_count?: number;
   evidence_version?: number;
   report_evidence_version?: number;
@@ -1246,7 +1260,7 @@ export interface Stats {
   llm_configured: boolean;
   roe_enabled: boolean;
   findings_confirmed: number;
-  active_task?: Partial<Task>;
+  active_task?: Partial<Omit<Task, "last_activity">> & { last_activity?: number };
 }
 
 // ---- Intercept Rules ----
