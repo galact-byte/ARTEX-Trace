@@ -74,3 +74,5 @@ GEMINI.md
 /docs/*
 !/docs/architecture.md
 !/docs/development.md
+!/docs/desktop.md
+!/docs/disclaimer.md

@@ -76,9 +76,9 @@ jobs:
           path: release-evidence/
           if-no-files-found: error
           retention-days: 14
-      - name: Create verified draft without replacing an existing release
+      - name: Create verified release without replacing an existing release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_VERSION" dist/* --verify-tag --draft --title "ARTEX Trace ${RELEASE_VERSION}" --notes-file "releases/${RELEASE_VERSION}.md"
+          gh release create "$RELEASE_VERSION" dist/* --verify-tag --title "ARTEX Trace ${RELEASE_VERSION}" --notes-file "releases/${RELEASE_VERSION}.md"
