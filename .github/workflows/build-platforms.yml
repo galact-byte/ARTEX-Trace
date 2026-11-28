@@ -255,6 +255,19 @@ jobs:
           export CHROMIUM_PATH="$(command -v google-chrome-stable || command -v google-chrome || command -v chromium)"
           test -x "$CHROMIUM_PATH"
           node scripts/update_ui_smoke.mjs "$RUNNER_TEMP/update-ui-evidence"
+      - name: Render workspace protection and user-file lifecycle
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome-stable || command -v google-chrome || command -v chromium)"
+          test -x "$CHROMIUM_PATH"
+          node scripts/workspace_ui_smoke.mjs "$RUNNER_TEMP/workspace-ui-evidence"
+      - name: Save rendered workspace evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workspace-ui-evidence
+          path: ${{ runner.temp }}/workspace-ui-evidence
+          retention-days: 7
+          if-no-files-found: error
       - name: Save rendered update evidence
         if: always()
         uses: actions/upload-artifact@v4
