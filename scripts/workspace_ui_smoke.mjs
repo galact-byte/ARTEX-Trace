@@ -132,6 +132,12 @@ try {
           await page.waitForSelector("textarea", { hidden: true });
           failRead = true; await clickText("验证.txt"); await waitText("打开文件失败"); failRead = false;
           await page.screenshot({ path: path.join(evidence, "read-failure.png") });
+          await page.waitForFunction(() => {
+            const button = document.querySelector('tbody button[title="删除"]');
+            if (!button || button.disabled) return false;
+            const box = button.getBoundingClientRect();
+            return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.closest("button") === button;
+          }, { timeout: 15000 });
           await page.click('tbody button[title="删除"]');
           await waitText("空目录");
           assert(!files.has("验证材料/验证.txt"));
