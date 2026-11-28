@@ -54,6 +54,7 @@ try {
         let body = {};
         let status = 200;
         if (url.pathname === "/api/health") body = { ok: true, service: "artex", version: "dev" };
+        else if (url.pathname === "/api/update/check") body = { current: "dev", latest: "v0.5.1", mode: "binary", delivery: "desktop", os: "windows", arch: "amd64", repo: "galact-byte/ARTEX-Trace", has_backup: false, apply_supported: false, updatable: false, has_update: false, comparable: false, asset_available: false, asset: "", download_url: "", html_url: "", notes: "" };
         else if (url.pathname === "/api/intercept/pending") body = [];
         else if (url.pathname === "/api/settings") body = {};
         else if (url.pathname === "/api/workspace/list") {
