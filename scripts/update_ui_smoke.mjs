@@ -39,7 +39,7 @@ const cases = [
   { name: "tablet-768", width: 768 },
   { name: "web-download", patch: { delivery: "web", os: "linux", asset: "artex-v0.5.1-web-linux-amd64.tar.gz", download_url: `${release.replace("/tag/", "/download/")}/artex-v0.5.1-web-linux-amd64.tar.gz` } },
   { name: "legacy-download", patch: { apply_supported: false, updatable: false } },
-  { name: "staged-after-refresh", patch: { progress: { phase: "staged", percent: 100, message: "新版已下载，空闲后可确认重启更新" } } },
+  { name: "staged-after-refresh", patch: { boot_notice: "新版已下载，空闲后可确认重启更新", progress: { phase: "staged", percent: 100, message: "新版已下载，空闲后可确认重启更新" } } },
   { name: "download-failed", patch: { progress: { phase: "failed", percent: -1, message: "更新失败", error: "SHA-256 不匹配" } } },
   { name: "missing-platform", patch: { os: "darwin", arch: "arm64", asset_available: false, download_url: "" }, expected: "暂未提供" },
   { name: "up-to-date", patch: { current: "v0.5.1", has_update: false }, expected: "当前版本不低于最新正式版" },
@@ -107,7 +107,10 @@ try {
       const text = await page.$eval("#version-update", (card) => card.innerText);
       assert(text.includes(scenario.expected ?? "发现新版本 v0.5.1"), text);
       assert(!text.includes("回滚"));
-      if (scenario.name === "staged-after-refresh") assert(text.includes("重启并更新"));
+      if (scenario.name === "staged-after-refresh") {
+        assert(text.includes("重启并更新"));
+        assert.equal(text.split(fixture.boot_notice).length - 1, 1, "Staged update notice must not be duplicated");
+      }
       if (scenario.name === "download-failed") assert(text.includes("SHA-256 不匹配"));
       const links = await page.$$eval("#version-update a", (items) => items.map((item) => ({ text: item.textContent.trim(), href: item.href })));
       const download = links.find((item) => item.text.startsWith("下载"));

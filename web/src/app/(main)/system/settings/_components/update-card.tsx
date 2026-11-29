@@ -174,7 +174,7 @@ export function UpdateCard() {
           )}
         </div>
 
-        {info?.boot_notice && <p role="status" className="break-words text-sm text-muted-foreground">{info.boot_notice}</p>}
+        {info?.boot_notice && info.boot_notice !== info.progress?.message && <p role="status" className="break-words text-sm text-muted-foreground">{info.boot_notice}</p>}
         {(working || staged || info?.progress?.phase === "failed" || restarting) && (
           <div role="status" aria-live="polite" className="space-y-2 rounded-md border p-3 text-sm">
             <p>{restarting ? "正在重启，服务就绪后将重新连接。" : info?.progress?.message}</p>
