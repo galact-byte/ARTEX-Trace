@@ -136,10 +136,10 @@ def exercise(kind, driver, environment, evidence):
                 sql(database_env, "CREATE TABLE update_lifecycle_probe (value TEXT); INSERT INTO update_lifecycle_probe VALUES ('original task evidence');")
                 token = None
                 if desktop:
-                    run('powershell', '-NoProfile', '-File', ROOT / 'scripts/windows_update_ui.ps1', '-ProcessId', old.pid, '-Action', 'navigate', '-Evidence', evidence / 'accessibility.txt', timeout=75)
+                    run('pwsh', '-NoProfile', '-File', ROOT / 'scripts/windows_update_ui.ps1', '-ProcessId', old.pid, '-Action', 'navigate', '-Evidence', evidence / 'accessibility.txt', timeout=75)
                     time.sleep(3)
                     capture(evidence / 'before-update.png', old.pid)
-                    run('powershell', '-NoProfile', '-File', ROOT / 'scripts/windows_update_ui.ps1', '-ProcessId', old.pid, '-Action', 'restart', '-Evidence', evidence / 'accessibility.txt', timeout=75)
+                    run('pwsh', '-NoProfile', '-File', ROOT / 'scripts/windows_update_ui.ps1', '-ProcessId', old.pid, '-Action', 'restart', '-Evidence', evidence / 'accessibility.txt', timeout=75)
                 else:
                     token = api(origin, '/api/auth/init', {'password': 'isolated-update-fixture-password'})['token']
                     progress = api(origin, '/api/update/check', token=token)['progress']
@@ -166,6 +166,10 @@ def exercise(kind, driver, environment, evidence):
                 expected = next(item['sha256'] for item in new_manifest['files'] if item['path'] == binary.name)
                 if digest(binary) != expected or new_manifest['version'] != 'v0.5.4':
                     raise ValueError('Installed executable differs from the unmodified candidate')
+                if desktop:
+                    persisted_log = (data / 'logs' / 'desktop.log').read_text(encoding='utf-8')
+                    if persisted_log.count('stage=desktop.navigation status=requested') < 2:
+                        raise ValueError('Both product starts must persist startup phases in desktop.log')
                 result = {'delivery': kind, 'system': system, 'old_pid': old_pid, 'new_pid': new_pids[0],
                           'old_version': 'v0.5.3', 'new_version': 'v0.5.4', 'unmodified_binary': True,
                           'database_retained': True, 'configuration_retained': True, 'user_evidence_retained': True,

@@ -52,8 +52,8 @@ func runDesktop(dataDir, proxy string) int {
 		return 1
 	}
 	defer logFile.Close()
-	log.SetOutput(io.MultiWriter(os.Stderr, logFile))
 	server.StartLogCapture()
+	log.SetOutput(io.MultiWriter(log.Writer(), logFile))
 	log.Printf("ARTEX Trace %s desktop starting (data=%s)", version, dataDir)
 
 	action, state := selfupdate.Bootstrap()
