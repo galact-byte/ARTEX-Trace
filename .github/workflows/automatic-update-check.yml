@@ -82,3 +82,68 @@ jobs:
     with:
       phase: update-ui
       version: dev-platforms-${{ github.run_id }}
+
+  product:
+    needs: [update, ui]
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        runner: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: shared-frontend
+          path: server/webui/dist
+      - name: Verify embedded frontend revision
+        run: test "$(cat server/webui/dist/SOURCE_REVISION)" = "$GITHUB_SHA"
+      - name: Fetch verified Windows client runtimes
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/fetch-windows-runtimes.ps1 -Architecture amd64
+      - name: Locate native PostgreSQL on Ubuntu runner
+        if: runner.os == 'Linux'
+        run: |
+          binary="$(find /usr/lib/postgresql -path '*/bin/initdb' -type f | sort -V | tail -n 1)"
+          test -x "$binary"
+          echo "ARTEX_TEST_PG_BIN=$(dirname "$binary")" >> "$GITHUB_ENV"
+      - name: Locate native PostgreSQL on Windows runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $binary = Get-ChildItem "$env:ProgramFiles/PostgreSQL/*/bin/initdb.exe" | Sort-Object FullName | Select-Object -Last 1
+          if (-not $binary) { throw 'Runner native PostgreSQL is required' }
+          "ARTEX_TEST_PG_BIN=$($binary.DirectoryName)" >> $env:GITHUB_ENV
+      - name: Package unmodified old and new product fixtures without creating a release
+        run: |
+          for version in v0.5.3 v0.5.4; do
+            python -B scripts/platform_build.py --version "$version" --arch amd64 --kind web
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              python -B scripts/platform_build.py --version "$version" --arch amd64 --kind desktop
+            fi
+          done
+      - name: Build offline staging test driver
+        run: go test -c -o "$RUNNER_TEMP/update-driver${{ runner.os == 'Windows' && '.exe' || '' }}" ./selfupdate
+      - name: Verify real product shutdown, replacement, restart and persisted data
+        run: python -B scripts/update_product_smoke.py --driver "$RUNNER_TEMP/update-driver${{ runner.os == 'Windows' && '.exe' || '' }}"
+      - name: Save small native product evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: update-product-${{ runner.os }}
+          path: dist/update-product-evidence/
+          retention-days: 14
+          if-no-files-found: warn
