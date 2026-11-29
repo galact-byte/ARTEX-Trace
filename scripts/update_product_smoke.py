@@ -34,7 +34,7 @@ def api(origin, path, payload=None, token=None):
 
 def process_ids(binary):
     if sys.platform == 'win32':
-        expression = "$p='" + str(binary).replace("'", "''") + "'; Get-Process artex -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $p} | ForEach-Object {$_.Id}"
+        expression = "$p='" + str(binary).replace("'", "''") + "'; Get-Process -Name artex* -ErrorAction Stop | Where-Object {$_.Path -eq $p} | ForEach-Object {$_.Id}"
         output = subprocess.check_output(['powershell', '-NoProfile', '-Command', expression], text=True)
         return [int(value) for value in output.split()]
     result = []
@@ -176,6 +176,11 @@ def exercise(kind, driver, environment, evidence):
             try:
                 stop_product(binary, desktop)
             finally:
+                if desktop:
+                    startup_log = data / 'logs' / 'desktop.log'
+                    if startup_log.is_file():
+                        stages = [line for line in startup_log.read_text(encoding='utf-8').splitlines() if '[startup]' in line]
+                        (evidence / 'startup.log').write_text('\n'.join(stages) + '\n', encoding='utf-8')
                 if old_pid is not None:
                     old.wait(timeout=30)
 

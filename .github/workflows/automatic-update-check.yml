@@ -127,6 +127,8 @@ jobs:
           $binary = Get-ChildItem "$env:ProgramFiles/PostgreSQL/*/bin/initdb.exe" | Sort-Object FullName | Select-Object -Last 1
           if (-not $binary) { throw 'Runner native PostgreSQL is required' }
           "ARTEX_TEST_PG_BIN=$($binary.DirectoryName)" >> $env:GITHUB_ENV
+      - name: Verify product process enumeration handles an empty process list
+        run: python -B -m unittest discover -s scripts -p update_product_smoke_test.py -v
       - name: Package unmodified old and new product fixtures without creating a release
         run: |
           for version in v0.5.3 v0.5.4; do
