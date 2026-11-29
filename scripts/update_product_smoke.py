@@ -61,6 +61,15 @@ def stop_product(binary, desktop):
     wait_until(lambda: not process_ids(binary), seconds=30)
 
 
+def database_environment(environment, data, desktop):
+    result = dict(environment)
+    if desktop:
+        state = json.loads((data / 'portable-postgres' / 'cluster.json').read_text(encoding='utf-8'))
+        password = urllib.parse.quote(state['password'], safe='')
+        result['ARTEX_PG_DSN'] = f"postgres://artex:{password}@127.0.0.1:{state['port']}/artex?sslmode=disable"
+    return result
+
+
 def sql(environment, statement):
     suffix = '.exe' if sys.platform == 'win32' else ''
     parsed = urllib.parse.urlparse(environment['ARTEX_PG_DSN'])
@@ -128,11 +137,7 @@ def exercise(kind, driver, environment, evidence):
                     return api(f'http://127.0.0.1:{port}', '/api/health').get('version') == version
                 wait_until(lambda: ready('v0.5.3'), seconds=120)
                 origin = f'http://127.0.0.1:{port}'
-                database_env = dict(environment)
-                if desktop:
-                    state = json.loads((data / 'portable-postgres' / 'cluster.json').read_text(encoding='utf-8'))
-                    password = urllib.parse.quote(state['password'], safe='')
-                    database_env['ARTEX_PG_DSN'] = f"postgres://artex:{password}@127.0.0.1:{state['port']}/artex?sslmode=disable"
+                database_env = database_environment(environment, data, desktop)
                 sql(database_env, "CREATE TABLE update_lifecycle_probe (value TEXT); INSERT INTO update_lifecycle_probe VALUES ('original task evidence');")
                 token = None
                 if desktop:
@@ -157,6 +162,7 @@ def exercise(kind, driver, environment, evidence):
                     capture(evidence / 'after-update.png', new_pids[0])
                 else:
                     api(origin, '/api/settings', token=token)
+                database_env = database_environment(environment, data, desktop)
                 if sql(database_env, 'SELECT value FROM update_lifecycle_probe;') != 'original task evidence':
                     raise ValueError('Database content was not retained')
                 for path, checksum in keep.items():
