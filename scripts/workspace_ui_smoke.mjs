@@ -89,6 +89,20 @@ try {
         assert(clicked, `Button missing: ${text}`);
       };
       const waitText = (text) => page.waitForFunction((value) => document.body.innerText.includes(value), { timeout: 15000 }, text);
+      const refreshDirectory = async (expectedStatus) => {
+        await page.waitForFunction(() => {
+          const button = document.querySelector('button[title="刷新"]');
+          if (!button || button.disabled) return false;
+          const box = button.getBoundingClientRect();
+          return getComputedStyle(document.body).pointerEvents !== "none" &&
+            document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.closest("button") === button;
+        }, { timeout: 15000 });
+        const [response] = await Promise.all([
+          page.waitForResponse((response) => new URL(response.url()).pathname === "/api/workspace/list", { timeout: 15000 }),
+          page.click('button[title="刷新"]'),
+        ]);
+        assert.equal(response.status(), expectedStatus);
+      };
       const closeEditor = async () => {
         await page.keyboard.press("Escape");
         await page.waitForSelector("textarea", { hidden: true });
@@ -153,9 +167,9 @@ try {
           await closeEditor();
           await clickText("工作空间"); await waitText("说明.txt");
           assert(!(await page.$eval("tbody", (table) => table.innerText)).includes("report.txt"));
-          failList = true; await page.click('button[title="刷新"]'); await waitText("读取目录失败");
+          failList = true; await refreshDirectory(503); await waitText("读取目录失败");
           await page.screenshot({ path: path.join(evidence, "list-failure.png") });
-          failList = false; await page.click('button[title="刷新"]'); await waitText("说明.txt");
+          failList = false; await refreshDirectory(200); await waitText("说明.txt");
           assert(requests.some((item) => item.path === "/api/workspace/download" && item.target === "验证材料/验证.txt"));
         }
         assert.deepEqual(errors, []);
