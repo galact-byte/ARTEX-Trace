@@ -40,13 +40,7 @@ export function AccountSwitcher({
     return null;
   }
 
-  if (auth.isDesktop()) {
-    return (
-      <Avatar className="size-8 rounded-lg" aria-label="本机工作台">
-        <AvatarFallback>本机</AvatarFallback>
-      </Avatar>
-    );
-  }
+  if (auth.isDesktop()) return null;
 
   return (
     <>

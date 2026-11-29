@@ -31,20 +31,7 @@ export function NavUser({
   const { isMobile } = useSidebar();
   const [pwOpen, setPwOpen] = React.useState(false);
 
-  if (auth.isDesktop()) {
-    return (
-      <SidebarMenu>
-        <SidebarMenuItem>
-          <div className="flex h-12 items-center gap-2 overflow-hidden rounded-md p-2 group-data-[collapsible=icon]:size-8 group-data-[collapsible=icon]:p-0">
-            <Avatar className="h-8 w-8 shrink-0 rounded-lg grayscale">
-              <AvatarFallback className="rounded-lg">本机</AvatarFallback>
-            </Avatar>
-            <span className="truncate text-sm font-medium group-data-[collapsible=icon]:hidden">本机工作台</span>
-          </div>
-        </SidebarMenuItem>
-      </SidebarMenu>
-    );
-  }
+  if (auth.isDesktop()) return null;
 
   function handleLogout() {
     auth.clearToken();

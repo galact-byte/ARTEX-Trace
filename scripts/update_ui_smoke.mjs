@@ -104,6 +104,9 @@ try {
         await page.click('button[aria-label="Current theme: light. Click to cycle themes"]');
         await page.waitForFunction(() => document.documentElement.classList.contains("dark"));
       }
+      assert.equal(await page.$('[data-slot="sidebar-footer"]'), null, "Desktop must not retain an empty account footer");
+      assert.equal(await page.$('header [data-slot="avatar"]'), null, "Desktop must not show an account avatar in the header");
+      assert(!(await page.$eval("body", (body) => body.innerText)).includes("本机工作台"), "Desktop must not show the local identity label");
       const text = await page.$eval("#version-update", (card) => card.innerText);
       assert(text.includes(scenario.expected ?? "发现新版本 v0.5.1"), text);
       assert(!text.includes("回滚"));
