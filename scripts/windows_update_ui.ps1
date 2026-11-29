@@ -10,10 +10,12 @@ $condition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.
 $window = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $condition)
 if (-not $window) { throw "Product window not found for process $ProcessId" }
 $name = if ($Action -eq 'navigate') { '系统配置' } else { '重启并更新' }
+$control = [System.Windows.Automation.AndCondition]::new(
+    [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $name),
+    [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty, $true))
 $deadline = [DateTime]::UtcNow.AddSeconds(60)
 do {
-    $match = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
-        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $name))
+    $match = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $control)
     if ($match) {
         $pattern = $null
         if ($match.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$pattern)) { $pattern.ScrollIntoView() }
