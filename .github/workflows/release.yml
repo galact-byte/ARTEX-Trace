@@ -44,9 +44,15 @@ jobs:
       phase: full
       version: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-platforms-{0}', github.run_number) }}
 
+  automatic_updates:
+    needs: dependencies
+    uses: ./.github/workflows/automatic-update-check.yml
+    with:
+      phase: full
+
   release:
     if: github.ref_type == 'tag'
-    needs: platforms
+    needs: [platforms, automatic_updates]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

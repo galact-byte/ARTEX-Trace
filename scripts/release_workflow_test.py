@@ -21,6 +21,17 @@ class FrontendReleaseCoverageTests(unittest.TestCase):
         self.assertEqual(tests - covered, set(), "Release omits frontend regression tests")
 
 
+class AutomaticUpdateReleaseGateTests(unittest.TestCase):
+    def test_publication_requires_native_packages_and_product_update_regression(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        release = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        reusable = (root / ".github/workflows/automatic-update-check.yml").read_text(encoding="utf-8")
+        self.assertIn("  workflow_call:", reusable)
+        self.assertRegex(release, r"(?s)  automatic_updates:\n.*?uses: ./\.github/workflows/automatic-update-check.yml\n    with:\n      phase: full")
+        publication = release.split("\n  release:\n", 1)[1]
+        self.assertIn("needs: [platforms, automatic_updates]", publication)
+
+
 @unittest.skipIf(os.name == "nt", "Release workflow uses the Ubuntu Bash runner")
 class ReleaseWorkflowTests(unittest.TestCase):
     def setUp(self):
