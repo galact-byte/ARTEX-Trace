@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/assessment"
 )
 
 // Task is a row in the task registry (1:1 with an exploration).
@@ -156,6 +158,7 @@ type TaskCreateOptions struct {
 	CoverageEnabled *bool
 	// InterceptRules 是任务级资产拦截规则,创建时随任务在同一事务内写入 task_intercept_rules。
 	InterceptRules []TaskInterceptRuleInput
+	Assessment     *assessment.Input
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -242,6 +245,11 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	}
 	if err := insertTaskInterceptRules(tx, t.ID, opts.InterceptRules); err != nil {
 		return nil, err
+	}
+	if opts.Assessment != nil {
+		if err := insertTaskAssessment(tx, expID, *opts.Assessment); err != nil {
+			return nil, err
+		}
 	}
 	if len(opts.LLMProfileIDs) == 0 {
 		t.LLMFailoverState = "default"

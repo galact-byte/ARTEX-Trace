@@ -9,6 +9,18 @@ import textwrap
 import unittest
 
 
+class FrontendReleaseCoverageTests(unittest.TestCase):
+    def test_release_runs_every_frontend_library_test(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/build-platforms.yml").read_text(encoding="utf-8")
+        command = next(line for line in workflow.splitlines() if "node --test" in line)
+        patterns = command.split("node --test", 1)[1].rstrip(")").split()
+        covered = {path.resolve() for pattern in patterns for path in (root / "web").glob(pattern)}
+        tests = {path.resolve() for path in (root / "web/src/lib").rglob("*.test.mjs")}
+        self.assertTrue(tests, "Expected frontend regression tests")
+        self.assertEqual(tests - covered, set(), "Release omits frontend regression tests")
+
+
 @unittest.skipIf(os.name == "nt", "Release workflow uses the Ubuntu Bash runner")
 class ReleaseWorkflowTests(unittest.TestCase):
     def setUp(self):

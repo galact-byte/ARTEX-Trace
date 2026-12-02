@@ -3,7 +3,9 @@
 // a few fields the backend serializes differently (e.g. created_at as a unix int)
 // are passed through and formatted at the call site.
 
+import { ApiError } from "@/lib/api-error";
 import { auth } from "@/lib/auth";
+import type { AssessmentInput, AssessmentPreparation, TaskAssessment } from "@/lib/task-assessment";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
@@ -146,7 +148,7 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // Keep the status-based fallback for empty or non-JSON error responses.
     }
-    throw new Error(message);
+    throw new ApiError(message, r.status);
   }
   if (r.status === 204) return undefined as T;
   return r.json();
@@ -265,9 +267,13 @@ export const api = {
   tasks: () =>
     get<{ tasks: Task[]; active: string }>("/tasks").then((r) => ({ tasks: arr(r.tasks), active: r.active ?? "" })),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
+  prepareAssessment: (input: AssessmentInput, llmProfileIds: number[]) =>
+    post<AssessmentPreparation>("/assessments/prepare", { ...input, llm_profile_ids: llmProfileIds }),
+  taskAssessment: (id: string) => get<{ assessment: TaskAssessment | null }>(`/tasks/${encodeURIComponent(id)}/assessment`),
   createTask: (input: {
     name?: string;
     categoryId?: number;
+    assessment?: AssessmentInput;
     description: string;
     goal: string;
     llmProfileIds?: number[];
@@ -282,6 +288,7 @@ export const api = {
     post<Task>("/tasks", {
       name: input.name ?? "",
       category_id: input.categoryId ?? null,
+      assessment: input.assessment,
       description: input.description,
       goal: input.goal,
       llm_profile_ids: input.llmProfileIds ?? [],

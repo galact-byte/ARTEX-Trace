@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { TaskProgress } from "@/components/task-progress";
+import { TaskAssessmentPanel } from "@/components/task-assessment";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -38,6 +39,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
+import { isNotFoundError } from "@/lib/api-error";
 import type { LLMProfile, Task } from "@/lib/types";
 
 import { AssetsTab } from "./_tabs/assets-tab";
@@ -55,6 +57,7 @@ import { TokenBudgetControl } from "./_tabs/token-budget";
 const TABS = [
   { value: "sessions", label: "会话" },
   { value: "overview", label: "总览" },
+  { value: "assessment", label: "专项清单" },
   { value: "graph", label: "探索链路" },
   { value: "broadcast", label: "播报板" },
   { value: "findings", label: "发现" },
@@ -211,7 +214,15 @@ function TaskDetailInner() {
   const [task, setTask] = React.useState<Task | null>(null);
   const [paused, setPaused] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
-  const [tab, setTab] = React.useState("sessions");
+  const [missing, setMissing] = React.useState(false);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const requestedTab = searchParams.get("tab") ?? "sessions";
+  const tab = TABS.some((item) => item.value === requestedTab) ? requestedTab : "sessions";
+  const setTab = (value: string) => {
+    const params = new URLSearchParams(searchParams.toString());
+    params.set("tab", value);
+    router.replace(`/function/tasks/detail/?${params}`, { scroll: false });
+  };
   const [interceptPendingCount, setInterceptPendingCount] = React.useState(0);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [archiving, setArchiving] = React.useState(false);
@@ -261,9 +272,18 @@ function TaskDetailInner() {
         }
         setTask(base);
         setPaused(at?.paused ?? base.paused ?? false);
+        setMissing(false);
+        setLoadError(null);
       })
-      .catch(() => {
-        // Keep the last rendered task state during a transient poll failure.
+      .catch((error: unknown) => {
+        // Keep the last rendered task during a transient poll failure; only a 404 means the task is gone.
+        if (isNotFoundError(error)) {
+          setMissing(true);
+          setLoadError(null);
+        } else {
+          setMissing(false);
+          setLoadError(error instanceof Error ? error.message : "未知错误");
+        }
       })
       .finally(() => {
         if (taskLoadInFlight.current === id) {
@@ -306,7 +326,13 @@ function TaskDetailInner() {
   if (!task) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-        <p className="text-muted-foreground">{loaded ? `任务 ${id} 已被删除、归档或不存在` : "加载中…"}</p>
+        <p className="text-muted-foreground">
+          {!loaded
+            ? "加载中…"
+            : missing
+              ? `任务 ${id} 已被删除、归档或不存在`
+              : `任务加载失败：${loadError ?? "未知错误"}，将自动重试`}
+        </p>
         {loaded && (
           <Button asChild variant="outline">
             <Link href="/function/tasks">
@@ -423,6 +449,9 @@ function TaskDetailInner() {
         <TaskProgress task={task} pendingApprovals={interceptPendingCount} />
         <TabsContent value="sessions" className="mt-0">
           <SessionsTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="assessment" className="mt-0">
+          <TaskAssessmentPanel key={id} taskId={id} />
         </TabsContent>
         <TabsContent value="overview" className="mt-0">
           <TokenBudgetControl key={id} taskId={id} paused={paused} />

@@ -30,6 +30,10 @@ var miniappID = regexp.MustCompile(`^wx[0-9a-fA-F]{16}$`)
 
 type miniappAssessmentInput struct {
 	Mode           string        `json:"mode"`
+	Target         string        `json:"target"`
+	Domains        []string      `json:"domains"`
+	CaptureSeconds int           `json:"capture_seconds"`
+	CaptureConsent bool          `json:"capture_consent"`
 	ProjectDir     string        `json:"project_dir"`
 	PackageFile    string        `json:"package_file"`
 	WSEndpoint     string        `json:"ws_endpoint"`
@@ -51,13 +55,20 @@ type miniappStep struct {
 }
 
 func (t *ToolSet) miniappInspection() actool.CoreTool {
-	return actool.Build(actool.Spec{Name: "inspect_miniapp", Description: "微信小程序专项：source 只读已有工程配置；package 只读未加密 wxapkg 的索引和 app.json，不解密/反编译；workflow 通过已有 Node/miniprogram-automator 连接已开启自动化的开发者工具，核对实际 appId 后操作页面并留证。只使用原生 SDK 方法，不 mock wx.request，不更改登录/安全配置，不关闭用户项目。request 步骤记录主动发起的原生 wx.request，不是后台被动抓包，不证明账号身份/授权无漏洞。其他平台/加密包/真机能力必须单独验证。", Schema: obj(map[string]any{
-		"mode": map[string]any{"type": "string", "enum": []string{"source", "package", "workflow"}}, "project_dir": str("已有微信小程序工程目录"), "package_file": str("只读未加密 wxapkg"), "ws_endpoint": str("已开启自动化的开发者工具 WebSocket 地址"), "app_id": str("预期 wx 开头的 appId，运行前必须匹配"), "identity": str("声明的账号/角色标签；不等于真实身份已验证"), "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 600},
-		"steps": map[string]any{"type": "array", "maxItems": 30, "items": obj(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"navigate", "tap", "input", "wxml", "screenshot", "request"}}, "path": str("navigate 的内部页面路径"), "selector": str("tap/input/wxml 的 WXSS 选择器"), "text": str("input 输入内容"), "url": str("request 的授权目标 HTTP(S) URL"), "method": map[string]any{"type": "string", "enum": []string{"GET", "POST"}}, "headers": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, "data": map[string]any{}, "expected_status": map[string]any{"type": "integer", "minimum": 100, "maximum": 599}}, "action")},
+	return actool.Build(actool.Spec{Name: "inspect_miniapp", Description: "微信小程序专项：desktop 仅按当前任务已保存的明确授权，对WeChatAppEx.exe和精确域名TLS443做有时限的被动采集，取消或任务所属进程退出仍恢复分流；不激活窗口、不新增证书、不改系统代理。原始请求响应归入任务，不等于已验证漏洞或完整覆盖。source 只读已有工程配置；package 只读未加密 wxapkg 的索引和 app.json，不解密/反编译；workflow 通过已有 Node/miniprogram-automator 连接已开启自动化的开发者工具，核对实际 appId 后操作页面并留证。只使用原生 SDK 方法，不 mock wx.request，不更改登录/安全配置，不关闭用户项目。request 步骤记录主动发起的原生 wx.request，不是后台被动抓包，不证明账号身份/授权无漏洞。其他平台/加密包/真机能力必须单独验证。", Schema: obj(map[string]any{
+		"mode": map[string]any{"type": "string", "enum": []string{"source", "package", "workflow", "desktop"}}, "project_dir": str("已有微信小程序工程目录"), "package_file": str("只读未加密 wxapkg"), "ws_endpoint": str("已开启自动化的开发者工具 WebSocket 地址"), "app_id": str("预期 wx 开头的 appId，运行前必须匹配"), "identity": str("声明的账号/角色标签；不等于真实身份已验证"), "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 600},
+		"target":          str("已保存任务中的小程序名称"),
+		"domains":         map[string]any{"type": "array", "items": str("任务已授权的精确域名"), "minItems": 1, "maxItems": 10},
+		"capture_seconds": map[string]any{"type": "integer", "minimum": 5, "maximum": 180},
+		"capture_consent": map[string]any{"type": "boolean", "description": "必须与任务创建时保存的明确授权相符；模型自行声明无效"},
+		"steps":           map[string]any{"type": "array", "maxItems": 30, "items": obj(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"navigate", "tap", "input", "wxml", "screenshot", "request"}}, "path": str("navigate 的内部页面路径"), "selector": str("tap/input/wxml 的 WXSS 选择器"), "text": str("input 输入内容"), "url": str("request 的授权目标 HTTP(S) URL"), "method": map[string]any{"type": "string", "enum": []string{"GET", "POST"}}, "headers": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, "data": map[string]any{}, "expected_status": map[string]any{"type": "integer", "minimum": 100, "maximum": 599}}, "action")},
 	}, "mode"), Run: func(ctx context.Context, raw json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 		var r miniappAssessmentInput
 		if err := json.Unmarshal(raw, &r); err != nil {
 			return actool.Errorf(err.Error()), nil
+		}
+		if r.Mode == "desktop" {
+			return t.miniappDesktopCapture(ctx, r, tc)
 		}
 		if err := r.validate(); err != nil {
 			return actool.Errorf(err.Error()), nil

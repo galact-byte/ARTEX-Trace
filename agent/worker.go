@@ -426,8 +426,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask("worker", []string{"Bash"}, clamped)
 	}
+	initialProvider := assessmentProvider(w.prov, intent, tools...)
 	opts := agentcore.Options{
-		Provider:        w.prov,
+		Provider:        initialProvider,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
 		Tools:           tools,
@@ -504,6 +505,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	alreadyRecorded := false
 	if w.tx != nil {
 		_ = s.Resume(opts.SessionID)
+		if p, ok := initialProvider.(*assessmentInitialProvider); ok && len(s.Messages()) > 0 {
+			p.pending = false
+		}
 		alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
 		if len(s.Messages()) > 0 && message == "" {
 			seedUnlockFromHistory(s.Messages(), def.UnlockSkill)

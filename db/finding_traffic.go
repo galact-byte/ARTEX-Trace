@@ -419,8 +419,9 @@ func (d *DB) FindingIDByNodeID(nodeID int64) (id int64, err error) {
 	return
 }
 
-// PopulateFindingTrafficIDs only enriches already-visible nodes. It performs no
-// discovery or ID guessing, and leaves the legacy node ID unchanged.
+// PopulateFindingTrafficIDs enriches already-visible nodes with their standalone
+// finding IDs, traffic counts and current verification. Legacy graph-only findings
+// remain clues; editable payloads and triage states never certify evidence.
 func (s *ExplorationStore) PopulateFindingTrafficIDs(nodes []*Node) error {
 	byID := map[int64]*Node{}
 	var args []any
@@ -429,6 +430,7 @@ func (s *ExplorationStore) PopulateFindingTrafficIDs(nodes []*Node) error {
 		if n == nil || n.Kind != KindFinding || byID[n.ID] != nil {
 			continue
 		}
+		n.Verification = &FindingVerification{Tier: "clue"}
 		byID[n.ID] = n
 		args = append(args, n.ID)
 		placeholders = append(placeholders, fmt.Sprintf("$%d", len(args)))
@@ -436,7 +438,7 @@ func (s *ExplorationStore) PopulateFindingTrafficIDs(nodes []*Node) error {
 	if len(args) == 0 {
 		return nil
 	}
-	rows, err := s.db.Query(`SELECT f.id,f.node_id,(SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id) FROM findings f WHERE f.node_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	rows, err := s.db.Query(`SELECT f.id,f.node_id,(SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id), `+findingVerificationSQL+` FROM findings f WHERE f.node_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
 	if err != nil {
 		return err
 	}
@@ -444,10 +446,14 @@ func (s *ExplorationStore) PopulateFindingTrafficIDs(nodes []*Node) error {
 	for rows.Next() {
 		var findingID, nodeID int64
 		var count int
-		if err := rows.Scan(&findingID, &nodeID, &count); err != nil {
+		var verification string
+		if err := rows.Scan(&findingID, &nodeID, &count, &verification); err != nil {
 			return err
 		}
 		n := byID[nodeID]
+		if err := json.Unmarshal([]byte(verification), n.Verification); err != nil {
+			return err
+		}
 		n.FindingID, n.FindingNodeID, n.TrafficCount = findingID, nodeID, count
 	}
 	return rows.Err()

@@ -9,13 +9,13 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/androidruntime"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -29,6 +29,7 @@ type androidAssessmentInput struct {
 	Steps               []androidStep `json:"steps"`
 	ProxyAddress        string        `json:"proxy_address"`
 	ProxyChangeApproved bool          `json:"proxy_change_approved"`
+	requireTargetPage   bool
 }
 type androidStep struct {
 	Action      string `json:"action"`
@@ -49,8 +50,8 @@ var androidActivity = regexp.MustCompile(`^\.?[A-Za-z][A-Za-z0-9_.$]*$`)
 var androidBadgingPackage = regexp.MustCompile(`(?m)^package: name='([^']+)'`)
 
 func (t *ToolSet) androidInspection() actool.CoreTool {
-	return actool.Build(actool.Spec{Name: "inspect_android", Description: "Android 客户端检查：package 只读 APK 与 aapt2 元数据，不需设备；devices 读取已有 ADB 设备（未授权/离线单列）；workflow 在明确 serial 的测试设备执行固定步骤并保留 SHA-256 原始证据。复用 PATH 中已有 adb/aapt2，不安装 SDK、不配对设备、不更改证书或设备授权；仅在操作者已明确批准时传入 proxy_change_approved=true 与 proxy_address，临时配置代理并在结束/失败/取消后核对恢复。此布尔值只是调用方声明，不代替用户批准。回环代理使用同端口 ADB reverse，不覆盖已有映射；已有 PAC 拒绝覆盖。安装拒绝覆盖已有应用。identity 仅操作者提供的标签，不证明实际登录账号。日志/截图不是网络请求采集，不代表完整客户端安全测试已通过。", Schema: map[string]any{"type": "object", "required": []string{"mode"}, "properties": map[string]any{
-		"mode": map[string]any{"type": "string", "enum": []string{"package", "devices", "workflow"}}, "package_file": map[string]any{"type": "string"}, "package_id": map[string]any{"type": "string"}, "serial": map[string]any{"type": "string"}, "identity": map[string]any{"type": "string"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 600},
+	return actool.Build(actool.Spec{Name: "inspect_android", Description: "Android 客户端检查：app 从 APK 识别包名和启动页，绑定唯一在线或指定的测试设备，只新装或复用完全相同 APK，再启动并读取页面及截图；不覆盖已有不同版本。package 只读 APK 与 aapt2 元数据，不需设备；devices 读取已有 ADB 设备（未授权/离线单列）；workflow 在明确 serial 的测试设备执行固定步骤并保留 SHA-256 原始证据。复用 PATH 中已有 adb/aapt2，不安装 SDK、不配对设备、不更改证书或设备授权；仅在操作者已明确批准时传入 proxy_change_approved=true 与 proxy_address，临时配置代理并在结束/失败/取消后核对恢复。此布尔值只是调用方声明，不代替用户批准。回环代理使用同端口 ADB reverse，不覆盖已有映射；已有 PAC 拒绝覆盖。安装拒绝覆盖已有应用。identity 仅操作者提供的标签，不证明实际登录账号。日志/截图不是网络请求采集，不代表完整客户端安全测试已通过。", Schema: map[string]any{"type": "object", "required": []string{"mode"}, "properties": map[string]any{
+		"mode": map[string]any{"type": "string", "enum": []string{"package", "devices", "workflow", "app"}}, "package_file": map[string]any{"type": "string"}, "package_id": map[string]any{"type": "string"}, "serial": map[string]any{"type": "string"}, "identity": map[string]any{"type": "string"}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 600},
 		"proxy_address":         map[string]any{"type": "string", "description": "可选的临时代理 IPv4/主机名:端口；需操作者明确批准。回环地址自动用同端口 ADB reverse。"},
 		"proxy_change_approved": map[string]any{"type": "boolean", "description": "仅在操作者已明确批准改变指定测试设备的代理时设为 true；不能由模型自行推定授权。"},
 		"steps": map[string]any{"type": "array", "maxItems": 30, "items": map[string]any{"type": "object", "required": []string{"action"}, "properties": map[string]any{
@@ -102,6 +103,16 @@ func (r *androidAssessmentInput) validate() error {
 		if len(r.Steps) > 0 {
 			return errors.New("devices 不接受操作步骤")
 		}
+	case "app":
+		if r.Serial != "" && !androidSerial.MatchString(r.Serial) {
+			return errors.New("serial 格式无效")
+		}
+		if r.PackageID != "" || len(r.Steps) != 0 {
+			return errors.New("app 模式从 APK 读取包名和启动步骤，不接受手工覆盖")
+		}
+		if err := checkAndroidAPK(r.PackageFile); err != nil {
+			return err
+		}
 	case "package":
 		if err := checkAndroidAPK(r.PackageFile); err != nil {
 			return err
@@ -148,7 +159,7 @@ func (r *androidAssessmentInput) validate() error {
 			}
 		}
 	default:
-		return errors.New("mode 必须为 package、devices 或 workflow")
+		return errors.New("mode 必须为 package、devices、workflow 或 app")
 	}
 	return nil
 }
@@ -168,14 +179,17 @@ func checkAndroidAPK(path string) error {
 }
 
 func (r androidAssessmentInput) execute(ctx context.Context, e *clientEvidence) (resultErr error) {
+	if r.Mode == "app" {
+		return r.prepareApp(ctx, e)
+	}
 	executable := "adb"
 	if r.Mode == "package" {
 		executable = "aapt2"
 	}
-	path, err := exec.LookPath(executable)
+	path, err := androidruntime.LookPath(executable)
 	if err != nil {
 		e.report["state"] = "unavailable"
-		e.report["requires"] = []string{"已有 " + executable + " 并可从运行 ARTEX 的 PATH 找到；不自动安装"}
+		e.report["requires"] = []string{"已有 " + executable + " 并可从 PATH 或程序同目录 tools/android 找到；不自动安装"}
 		return nil
 	}
 	if r.Mode == "package" {
@@ -237,7 +251,7 @@ func (r androidAssessmentInput) execute(ctx context.Context, e *clientEvidence) 
 				}
 			}
 			// The APK identity must match the requested app before touching the device.
-			aapt, lookErr := exec.LookPath("aapt2")
+			aapt, lookErr := androidruntime.LookPath("aapt2")
 			if lookErr != nil {
 				return errors.New("安装前需已有 aapt2 校验 APK 包名")
 			}
@@ -249,7 +263,9 @@ func (r androidAssessmentInput) execute(ctx context.Context, e *clientEvidence) 
 			if len(match) != 2 || string(match[1]) != r.PackageID {
 				return errors.New("待安装 APK 包名与 package_id 不一致")
 			}
-			args = append(args, "install", s.PackageFile)
+			// Some emulators reject incremental installs before ADB retries successfully;
+			// avoid that ambiguous partial failure and never request replacement.
+			args = append(args, "install", "--no-incremental", s.PackageFile)
 		case "launch":
 			args = append(args, "shell", "am", "start", "-W", "-n", r.PackageID+"/"+s.Activity)
 		case "open_url":
@@ -319,6 +335,10 @@ func (r androidAssessmentInput) execute(ctx context.Context, e *clientEvidence) 
 				step["state"] = "failed"
 				return errors.New("页面读取未返回完整有效的 hierarchy XML；导出提示不代表已取得页面证据")
 			}
+			if r.requireTargetPage && !androidPageContainsPackage(output[start:end+len("</hierarchy>")], r.PackageID) {
+				step["state"] = "failed"
+				return errors.New("页面不含所选应用，可能仍在系统提示、登录或其他窗口；不能记作目标页面覆盖")
+			}
 			if err := e.save(stem+".xml", output[start:end+len("</hierarchy>")]); err != nil {
 				return err
 			}
@@ -379,6 +399,9 @@ func (r androidAssessmentInput) inspectPackage(ctx context.Context, e *clientEvi
 		return errors.New("aapt2 未返回可识别的包名")
 	}
 	p["package_id"] = string(match[1])
+	if activity := androidBadgingActivity.FindSubmatch(badging); len(activity) == 2 {
+		p["launchable_activity"] = string(activity[1])
+	}
 	manifestRaw, err := e.command(ctx, aapt, "manifest", "dump", "xmltree", r.PackageFile, "--file", "AndroidManifest.xml")
 	if err != nil {
 		return err

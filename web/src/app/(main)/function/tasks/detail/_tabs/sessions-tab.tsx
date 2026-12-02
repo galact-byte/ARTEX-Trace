@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import { useSearchParams } from "next/navigation";
+
 import {
   ArrowUpIcon,
   BrainIcon,
@@ -479,6 +481,7 @@ function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
 }
 
 export function SessionsTab({ taskId }: { taskId: string }) {
+  const requestedSession = useSearchParams().get("session");
   const approvalFocus = useApprovalFocus({ taskId });
   const [selectedSessionId, setActiveId] = React.useState(MAIN_ID);
   const focusSession = React.useMemo<Session | undefined>(() => {
@@ -508,6 +511,34 @@ export function SessionsTab({ taskId }: { taskId: string }) {
   React.useEffect(() => {
     if (focusSession) setLocatedSession({ taskId, session: focusSession });
   }, [taskId, focusSession]);
+  React.useEffect(() => {
+    const match = /^intent:([1-9]\d*)$/.exec(requestedSession ?? "");
+    if (!match) return;
+    let cancelled = false;
+    void (async () => {
+      let before = 0;
+      while (!cancelled) {
+        const page = await api.intentsPage(taskId, before, 300);
+        if (cancelled) return;
+        const node = page.items.find((item) => item.id === match[1]);
+        if (node) {
+          const session = intentToSession(node);
+          setLocatedSession({ taskId, session });
+          setActiveId(session.id);
+          return;
+        }
+        const next = Math.min(...page.items.map((item) => Number(item.id)));
+        if (!page.hasMore || !Number.isFinite(next) || (before > 0 && next >= before)) break;
+        before = next;
+      }
+      if (!cancelled) toast.error("执行记录对应的检查已不存在或已移除");
+    })().catch((error: Error) => {
+      if (!cancelled) toast.error(`无法定位执行记录：${error.message}`);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [taskId, requestedSession]);
   const retainedSession = locatedSession?.taskId === taskId ? locatedSession.session : undefined;
   const activeId = focusSession?.id ?? selectedSessionId;
   // Main-agent conversation segments (newest-first); currentSeg is the writable one.
@@ -949,7 +980,9 @@ export function SessionsTab({ taskId }: { taskId: string }) {
         bootKey = mainSessionKey(ms.current);
         if (bootKey !== mainSessionKey(0)) loadingKeysRef.current.delete(mainSessionKey(0));
         loadingKeysRef.current.add(bootKey);
-        setActiveId(mainSessionId(ms.current));
+        // A deep link or user click may already have selected a worker while
+        // the default main-session request was in flight.
+        setActiveId((previous) => previous === MAIN_ID ? mainSessionId(ms.current) : previous);
         patchStore(bootKey, (s) => ({ ...s, loading: true }));
         return api.activityHistory(taskId, bootKey, 0, PAGE);
       })

@@ -41,7 +41,7 @@ func newClientEvidence(ctx context.Context, tc *actool.ToolContext, taskID int64
 	return &clientEvidence{dir: dir, remaining: 32 * 1024 * 1024, artifacts: artifacts, report: map[string]any{
 		"platform": platform, "task_id": taskID, "intent_id": info.IntentID, "observed_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"state": "observed", "verification": "unverified", "capture_complete": false, "evidence_dir": filepath.Base(dir), "artifacts": artifacts,
-		"limitations": []string{"执行记录不是漏洞复验结论；未执行的检查不视为通过。", "未自动更改代理、证书、设备授权或登录状态；未采集到的客户端网络请求不视为已覆盖。"},
+		"limitations": []string{"执行记录不是漏洞复验结论；未执行的检查不视为通过。", "未自动更改系统代理、证书、设备授权或登录状态；未采集到的客户端网络请求不视为已覆盖。"},
 	}}, nil
 }
 

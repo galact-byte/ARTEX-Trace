@@ -16,17 +16,20 @@ import {
 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Tooltip as RechartsTooltip, XAxis, YAxis } from "recharts";
 
+import { FindingVerification } from "@/components/finding-verification";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { Progress } from "@/components/ui/progress";
 import { api } from "@/lib/api";
+import { loadSources, summarizeFindings, trafficTotal } from "@/lib/dashboard-stats";
 import type {
   Activity,
   Agent,
   ConvTokenSummary,
   Finding,
+  FindingStats,
   InterceptPending,
   LLMProfile,
   MCPServer,
@@ -48,6 +51,26 @@ const dailyTrendConfig = {
   output: { label: "输出", color: "hsl(263 70% 60%)" },
   cacheRead: { label: "缓存读", color: "hsl(160 60% 45%)" },
 } satisfies ChartConfig;
+
+// Human-readable names for dashboard data sources, shown when a source fails.
+const sourceLabels: Record<string, string> = {
+  findings: "发现列表",
+  findingStats: "发现统计",
+  stats: "任务统计",
+  settings: "系统设置",
+  pending: "待处理拦截",
+  activity: "活动事件",
+  tokens: "Token 统计",
+  conversationTokens: "会话 Token",
+  traffic: "流量",
+  assetCounts: "资产统计",
+  agents: "智能体",
+  mcpServers: "MCP 服务",
+  skills: "技能",
+  tools: "工具",
+  llmProfiles: "模型配置",
+  usage: "用量统计",
+};
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -142,6 +165,10 @@ export default function DashboardPage() {
   const [usageStats, setUsageStats] = React.useState<UsageStats | null>(null);
   const [assetCounts, setAssetCounts] = React.useState<Record<string, number>>({});
   const [traffic, setTraffic] = React.useState<TrafficExchange[]>([]);
+  const [trafficCount, setTrafficCount] = React.useState<number | null>(null);
+  const [findingStats, setFindingStats] = React.useState<FindingStats | null>(null);
+  const [fastFailed, setFastFailed] = React.useState<string[]>([]);
+  const [slowFailed, setSlowFailed] = React.useState<string[]>([]);
   const [agents, setAgents] = React.useState<Agent[]>([]);
   const [mcpServers, setMcpServers] = React.useState<MCPServer[]>([]);
   const [skills, setSkills] = React.useState<SkillItem[]>([]);
@@ -187,25 +214,29 @@ export default function DashboardPage() {
       if (loading) return;
       loading = true;
       try {
-        const [findings, stats, settings, pending, activity, tokens, conversationTokens] = await Promise.all([
-          api.findings(),
-          api.stats(),
-          api.settings(),
-          api.interceptPending(),
-          api.activity(undefined, { limit: 30 }),
-          api.tokenStats(),
-          api.conversationTokens(),
-        ]);
+        const { values: v, failed } = await loadSources({
+          findings: () => api.findings(),
+          findingStats: () => api.findingStats(),
+          stats: () => api.stats(),
+          settings: () => api.settings(),
+          pending: () => api.interceptPending(),
+          activity: () => api.activity(undefined, { limit: 30 }),
+          tokens: () => api.tokenStats(),
+          conversationTokens: () => api.conversationTokens(),
+        });
         if (!alive) return;
-        setFindings(findings);
-        setStats(stats);
-        setSettings(settings);
-        setPending(pending);
-        setActivity(activity.items);
-        setTokens(tokens.total ?? null);
-        setConvTokens(conversationTokens);
+        // A failed source keeps its previous value; the others still update.
+        if (v.findings !== undefined) setFindings(v.findings);
+        if (v.findingStats !== undefined) setFindingStats(v.findingStats);
+        if (v.stats !== undefined) setStats(v.stats);
+        if (v.settings !== undefined) setSettings(v.settings);
+        if (v.pending !== undefined) setPending(v.pending);
+        if (v.activity !== undefined) setActivity(v.activity.items);
+        if (v.tokens !== undefined) setTokens(v.tokens.total ?? null);
+        if (v.conversationTokens !== undefined) setConvTokens(v.conversationTokens);
+        setFastFailed((prev) => (prev.join() === failed.join() ? prev : failed));
       } catch {
-        // Preserve stale data and retry on the next interval.
+        // loadSources never rejects; this only guards unexpected errors.
       } finally {
         loading = false;
       }
@@ -223,27 +254,31 @@ export default function DashboardPage() {
     let alive = true;
     const load = async () => {
       try {
-        const [traf, counts, agentList, mcpList, skillList, toolList, profileList, usage] = await Promise.all([
-          api.traffic(0, 50),
-          api.assetCounts(),
-          api.agents(),
-          api.mcpServers(),
-          api.skills(),
-          api.tools(),
-          api.llmProfiles(),
-          api.usageStats(365),
-        ]);
+        const { values: v, failed } = await loadSources({
+          traffic: () => api.traffic(0, 50),
+          assetCounts: () => api.assetCounts(),
+          agents: () => api.agents(),
+          mcpServers: () => api.mcpServers(),
+          skills: () => api.skills(),
+          tools: () => api.tools(),
+          llmProfiles: () => api.llmProfiles(),
+          usage: () => api.usageStats(365),
+        });
         if (!alive) return;
-        setTraffic(traf.exchanges ?? []);
-        setAssetCounts(counts ?? {});
-        setAgents(agentList);
-        setMcpServers(mcpList);
-        setSkills(skillList);
-        setTools(toolList);
-        setLLMProfiles(profileList);
-        setUsageStats(usage);
+        if (v.traffic !== undefined) {
+          setTraffic(v.traffic.exchanges ?? []);
+          setTrafficCount(trafficTotal(v.traffic));
+        }
+        if (v.assetCounts !== undefined) setAssetCounts(v.assetCounts ?? {});
+        if (v.agents !== undefined) setAgents(v.agents);
+        if (v.mcpServers !== undefined) setMcpServers(v.mcpServers);
+        if (v.skills !== undefined) setSkills(v.skills);
+        if (v.tools !== undefined) setTools(v.tools);
+        if (v.llmProfiles !== undefined) setLLMProfiles(v.llmProfiles);
+        if (v.usage !== undefined) setUsageStats(v.usage);
+        setSlowFailed((prev) => (prev.join() === failed.join() ? prev : failed));
       } catch {
-        /* transient errors */
+        // loadSources never rejects; this only guards unexpected errors.
       }
     };
     void load();
@@ -262,13 +297,9 @@ export default function DashboardPage() {
     return m;
   }, [tasks]);
 
-  const findingsBySev = React.useMemo(() => {
-    const m = { critical: 0, high: 0, medium: 0, low: 0 };
-    for (const f of findings) {
-      if (f.severity in m) m[f.severity as keyof typeof m]++;
-    }
-    return m;
-  }, [findings]);
+  // Totals and severities come from full-table stats because the findings list is capped.
+  const findingSummary = React.useMemo(() => summarizeFindings(findingStats, findings), [findingStats, findings]);
+  const findingsByTier = findingSummary.tiers;
 
   const sortedTasks = React.useMemo(
     () =>
@@ -501,6 +532,16 @@ export default function DashboardPage() {
         </div>
       </div>
 
+      {(fastFailed.length > 0 || slowFailed.length > 0) && (
+        <div
+          role="alert"
+          className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+        >
+          部分数据加载失败：{[...fastFailed, ...slowFailed].map((k) => sourceLabels[k] ?? k).join("、")}
+          。页面保留了上次成功的数据，稍后自动重试。
+        </div>
+      )}
+
       {/* ── Row 1: 5 stat cards ── */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         {/* 活跃任务 */}
@@ -522,19 +563,29 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
 
-        {/* 确认发现 */}
+        {/* 发现总计 */}
         <Card className="gap-1">
           <CardHeader className="pb-0">
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <BugIcon className="size-3" /> 确认发现
+              <BugIcon className="size-3" /> 发现总计
             </div>
-            <div className="text-2xl font-semibold tabular-nums">{findings.length}</div>
+            <div className="text-2xl font-semibold tabular-nums">{findingSummary.total ?? "—"}</div>
           </CardHeader>
-          <CardContent className="flex flex-wrap gap-2.5 text-[10px]">
-            <span className="text-rose-500">严重 {findingsBySev.critical}</span>
-            <span className="text-red-400">高危 {findingsBySev.high}</span>
-            <span className="text-amber-400">中危 {findingsBySev.medium}</span>
-            <span className="text-slate-400">低危 {findingsBySev.low}</span>
+          <CardContent className="grid gap-1 text-[10px]">
+            <div className="flex flex-wrap gap-2 text-muted-foreground tabular-nums">
+              <span className="text-emerald-600 dark:text-emerald-400">已复验 {findingsByTier.verified}</span>
+              <span className="text-amber-600 dark:text-amber-400">待核实 {findingsByTier.pending}</span>
+              <span>线索 {findingsByTier.clue}</span>
+              {findingSummary.total !== null && findingSummary.tierSampleSize < findingSummary.total && (
+                <span className="text-muted-foreground/70">分级基于 {findingSummary.tierSampleSize} 条样本</span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2.5 tabular-nums">
+              <span className="text-rose-500">严重 {findingSummary.bySeverity?.critical ?? "—"}</span>
+              <span className="text-red-400">高危 {findingSummary.bySeverity?.high ?? "—"}</span>
+              <span className="text-amber-400">中危 {findingSummary.bySeverity?.medium ?? "—"}</span>
+              <span className="text-slate-400">低危 {findingSummary.bySeverity?.low ?? "—"}</span>
+            </div>
           </CardContent>
         </Card>
 
@@ -555,7 +606,7 @@ export default function DashboardPage() {
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
               <ActivityIcon className="size-3" /> 流量交互
             </div>
-            <div className="text-2xl font-semibold tabular-nums">{traffic.length}</div>
+            <div className="text-2xl font-semibold tabular-nums">{trafficCount ?? "—"}</div>
           </CardHeader>
           <CardContent className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
             {settings?.traffic_capture ? (
@@ -752,8 +803,8 @@ export default function DashboardPage() {
 
           {/* Right: daily bar chart */}
           <div className="flex min-h-0 flex-col">
-            <div className="mb-2 flex items-center justify-between">
-              <div className="flex gap-3 text-[9px] text-muted-foreground">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+              <div className="flex gap-3 whitespace-nowrap text-[9px] text-muted-foreground">
                 {(["input", "output", "cacheRead"] as const).map((k) => (
                   <span key={k} className="flex items-center gap-1">
                     <span
@@ -764,7 +815,7 @@ export default function DashboardPage() {
                   </span>
                 ))}
               </div>
-              <div className="flex gap-0.5 rounded-md border bg-muted/30 p-0.5">
+              <div className="flex shrink-0 gap-0.5 rounded-md border bg-muted/30 p-0.5">
                 {(
                   [
                     { days: 7, label: "7天" },
@@ -779,7 +830,7 @@ export default function DashboardPage() {
                     key={days}
                     onClick={() => setTokenDays(days)}
                     className={cn(
-                      "rounded px-2.5 py-0.5 text-[9px] font-medium transition-colors",
+                      "whitespace-nowrap rounded px-2.5 py-0.5 text-[9px] font-medium transition-colors",
                       tokenDays === days
                         ? "bg-background text-foreground shadow-sm"
                         : "text-muted-foreground hover:text-foreground",
@@ -937,6 +988,7 @@ export default function DashboardPage() {
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[11px] font-semibold">{f.vulnclass}</span>
+                      <FindingVerification finding={f} />
                       {f.task_description && (
                         <span className="truncate text-[10px] text-muted-foreground">{f.task_description}</span>
                       )}
@@ -1075,7 +1127,7 @@ export default function DashboardPage() {
 
         {/* 流量状态码 */}
         <Card className="p-4">
-          <SectionTitle icon={ActivityIcon} sub={`${traffic.length} 次请求`}>
+          <SectionTitle icon={ActivityIcon} sub={`最近 ${traffic.length} 次请求`}>
             流量状态码
           </SectionTitle>
 

@@ -135,6 +135,12 @@ func Start(ctx context.Context, bin, root string) (_ *Runtime, err error) {
 		if entries, err := os.ReadDir(cluster); err == nil && len(entries) > 0 {
 			return nil, errors.New("数据库初始化未完成，保留现场；请查看 portable-postgres/command.log")
 		}
+		// initdb's recursive mkdir on Windows cannot traverse a junction when
+		// its final directory is absent. Let the native filesystem API create
+		// only the already-checked empty cluster directory first.
+		if err := os.MkdirAll(cluster, 0700); err != nil {
+			return nil, err
+		}
 		passwordFile := filepath.Join(root, ".init-password")
 		if err := os.WriteFile(passwordFile, []byte(state.Password), 0600); err != nil {
 			return nil, err

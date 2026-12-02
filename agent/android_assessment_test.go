@@ -56,7 +56,11 @@ func init() {
 	}
 	switch {
 	case joined == "devices -l":
-		fmt.Print("List of devices attached\nemulator-5554\tdevice product:sdk model:Fixture\nusb-fixture\tunauthorized\n")
+		if value, ok := os.LookupEnv("ARTEX_ANDROID_DEVICES"); ok {
+			fmt.Print(value)
+		} else {
+			fmt.Print("List of devices attached\nemulator-5554\tdevice product:sdk model:Fixture\nusb-fixture\tunauthorized\n")
+		}
 	case strings.Contains(joined, "shell pm list packages"):
 		if os.Getenv("ARTEX_ANDROID_INSTALLED") == "1" {
 			fmt.Print("package:org.example.fixture\n")
@@ -67,6 +71,8 @@ func init() {
 		} else {
 			os.Exit(1)
 		}
+	case strings.Contains(joined, "shell sha256sum"):
+		fmt.Print(os.Getenv("ARTEX_ANDROID_INSTALLED_HASH") + "  /data/app/base.apk\n")
 	case len(os.Args) > 3 && os.Args[3] == "install":
 		if output, ok := os.LookupEnv("ARTEX_ANDROID_INSTALL_OUTPUT"); ok {
 			fmt.Print(output)
@@ -125,7 +131,11 @@ func init() {
 	case strings.Contains(joined, "screencap"):
 		fmt.Print("\x89PNG\r\n\x1a\nfixture")
 	case strings.Contains(joined, "dump badging"):
-		fmt.Print("package: name='org.example.fixture' versionCode='1' versionName='1.0'\nuses-permission: name='android.permission.INTERNET'\n")
+		if value, ok := os.LookupEnv("ARTEX_ANDROID_BADGING"); ok {
+			fmt.Print(value)
+		} else {
+			fmt.Print("package: name='org.example.fixture' versionCode='1' versionName='1.0'\nuses-permission: name='android.permission.INTERNET'\nlaunchable-activity: name='org.example.fixture.MainActivity' label='' icon=''\n")
+		}
 	case strings.Contains(joined, "dump xmltree"):
 		fmt.Print("E: manifest\n  E: application\n    A: android:debuggable(0x0101000f)=(type 0x12)0xffffffff\n")
 	default:
@@ -303,6 +313,9 @@ func TestAndroidInstallNewTestApplicationWithoutReplacementFlags(t *testing.T) {
 	raw, _ := os.ReadFile(os.Getenv("ARTEX_ANDROID_ARGV"))
 	if !strings.Contains(string(raw), `"shell","pm","list","packages","org.example.fixture"`) || strings.Contains(string(raw), `"-r"`) {
 		t.Fatalf("installation does not positively check package inventory: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"install","--no-incremental"`) {
+		t.Fatalf("emulators must use standard installation without an unsupported incremental attempt: %s", raw)
 	}
 	a := b["artifacts"].(map[string]any)["step-03.png"].(map[string]any)
 	if _, err := os.Stat(filepath.Join(tc.WorkingDir, filepath.FromSlash(a["path"].(string)))); err != nil {

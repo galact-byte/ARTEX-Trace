@@ -46,6 +46,8 @@ import { toast } from "sonner";
 
 import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
 import { StatusBadge } from "@/components/status-badge";
+import { AssessmentSetup, assessmentPreparationKey } from "@/components/task-assessment";
+import type { AssessmentInput } from "@/lib/task-assessment";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { TaskProgress } from "@/components/task-progress";
@@ -3077,6 +3079,8 @@ function CreateTaskSheet({
   const [description, setDescription] = React.useState("");
   const [goal, setGoal] = React.useState("");
   const [selectedTemplateID, setSelectedTemplateID] = React.useState<number | null>(null);
+  const [assessment, setAssessment] = React.useState<AssessmentInput>();
+  const [assessmentReady, setAssessmentReady] = React.useState<{ key: string; canCreate: boolean }>();
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [companies, setCompanies] = React.useState<Company[]>([]);
   const [sourceTaskIDs, setSourceTaskIDs] = React.useState<string[]>([]);
@@ -3130,7 +3134,11 @@ function CreateTaskSheet({
   }
 
   async function createTask() {
-    if (!description.trim() || !goal.trim()) {
+    if (assessment && (!assessmentReady?.canCreate || assessmentReady.key !== assessmentPreparationKey(assessment, llmProfileIDs))) {
+      toast.error("请先完成专项准备检查");
+      return;
+    }
+    if (!assessment && (!description.trim() || !goal.trim())) {
       toast.error("请填写描述与目标");
       return;
     }
@@ -3143,6 +3151,7 @@ function CreateTaskSheet({
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
       const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // 下限 10min，与后端归一一致
       await api.createTask({
+        assessment,
         name: name.trim(),
         categoryId: categoryID,
         description: description.trim(),
@@ -3164,6 +3173,8 @@ function CreateTaskSheet({
       setDescription("");
       setGoal("");
       setSelectedTemplateID(null);
+      setAssessment(undefined);
+      setAssessmentReady(undefined);
       setSourceTaskIDs([]);
       setCompanyIDs([]);
       setLLMProfileIDs([]);
@@ -3204,7 +3215,8 @@ function CreateTaskSheet({
 
         <div className="flex-1 overflow-y-auto p-6">
           <div className="grid gap-5">
-            <TaskTemplateControls
+            <AssessmentSetup value={assessment} profileIDs={llmProfileIDs} onChange={setAssessment} onPrepared={setAssessmentReady} />
+            {!assessment && <TaskTemplateControls
               description={description}
               goal={goal}
               categoryID={categoryID}
@@ -3219,7 +3231,7 @@ function CreateTaskSheet({
                 setUploadCount(0);
               }}
               portalContainer={sheetContentRef}
-            />
+            />}
             <div className="grid gap-2">
               <Label htmlFor="name">名称（可选）</Label>
               <Input
@@ -3240,51 +3252,112 @@ function CreateTaskSheet({
               />
               <FieldDescription>可选，单个分类；用于任务列表筛选和归档，不影响 Agent 执行。</FieldDescription>
             </Field>
-            <div className="grid gap-2">
-              <Label htmlFor="description">描述</Label>
-              <Textarea
-                id="description"
-                className="min-h-32"
-                placeholder="测试对象与背景，例如：测试 example.com 这个站点"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-              />
-              {/* 上传文件(可多选):暂存到 drafts/,把绝对路径追加进上方描述,worker 据此 Read/Bash 打开。 */}
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  className="hidden"
-                  onChange={(e) => void pickFiles(e.target.files)}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={uploading}
-                >
-                  {uploading ? <Loader2Icon className="animate-spin" /> : <PaperclipIcon />}
-                  上传文件
-                </Button>
-                <span className="text-muted-foreground text-xs">
-                  {uploadCount > 0
-                    ? `已上传 ${uploadCount} 个文件，绝对路径已追加到描述末尾（可编辑）`
-                    : "可多选；上传后把文件的绝对路径追加到描述，供 worker 用 Read/Bash 打开"}
-                </span>
-              </div>
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="goal">目标</Label>
-              <Textarea
-                id="goal"
-                className="min-h-32"
-                placeholder="要达成什么，例如：拿下后台管理权限、获取服务器权限"
-                value={goal}
-                onChange={(e) => setGoal(e.target.value)}
-              />
-            </div>
+            {assessment ? (
+              <Collapsible defaultOpen={Boolean(description.trim() || goal.trim() || uploadCount > 0)}>
+                <CollapsibleTrigger className="group flex min-h-11 w-full items-center gap-2 rounded-lg border bg-muted/25 px-3.5 py-2 text-sm font-medium transition-colors duration-150 hover:bg-accent/40">
+                  <ChevronRightIcon className="text-muted-foreground size-4 transition-transform group-data-[state=open]:rotate-90" />
+                  <span>补充描述与目标（可选）</span>
+                  <span className="text-muted-foreground ml-auto text-xs font-normal">
+                    {description.trim() || goal.trim() || uploadCount > 0 ? "已填写补充说明" : "附加背景、约束或附件"}
+                  </span>
+                </CollapsibleTrigger>
+                <CollapsibleContent className="grid gap-4 pt-4">
+                  <div className="grid gap-2">
+                    <Label htmlFor="description">补充描述（可选）</Label>
+                    <Textarea
+                      id="description"
+                      className="min-h-24"
+                      placeholder="补充业务背景、测试注意项或已知限制（不会覆盖上方授权目标）"
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                    />
+                    {/* 上传文件(可多选):暂存到 drafts/,把绝对路径追加进上方描述,worker 据此 Read/Bash 打开。 */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        multiple
+                        className="hidden"
+                        onChange={(e) => void pickFiles(e.target.files)}
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => fileInputRef.current?.click()}
+                        disabled={uploading}
+                      >
+                        {uploading ? <Loader2Icon className="animate-spin" /> : <PaperclipIcon />}
+                        上传补充文件
+                      </Button>
+                      <span className="text-muted-foreground text-xs">
+                        {uploadCount > 0
+                          ? `已上传 ${uploadCount} 个文件，绝对路径已追加到描述末尾（可编辑）`
+                          : "可多选；上传后把文件的绝对路径追加到补充描述，供 worker 打开"}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="grid gap-2">
+                    <Label htmlFor="goal">补充目标（可选）</Label>
+                    <Textarea
+                      id="goal"
+                      className="min-h-24"
+                      placeholder="如有额外关注点可在此补充，例如：重点核查订单越权"
+                      value={goal}
+                      onChange={(e) => setGoal(e.target.value)}
+                    />
+                  </div>
+                </CollapsibleContent>
+              </Collapsible>
+            ) : (
+              <>
+                <div className="grid gap-2">
+                  <Label htmlFor="description">描述</Label>
+                  <Textarea
+                    id="description"
+                    className="min-h-32"
+                    placeholder="测试对象与背景，例如：测试 example.com 这个站点"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                  />
+                  {/* 上传文件(可多选):暂存到 drafts/,把绝对路径追加进上方描述,worker 据此 Read/Bash 打开。 */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => void pickFiles(e.target.files)}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={uploading}
+                    >
+                      {uploading ? <Loader2Icon className="animate-spin" /> : <PaperclipIcon />}
+                      上传文件
+                    </Button>
+                    <span className="text-muted-foreground text-xs">
+                      {uploadCount > 0
+                        ? `已上传 ${uploadCount} 个文件，绝对路径已追加到描述末尾（可编辑）`
+                        : "可多选；上传后把文件的绝对路径追加到描述，供 worker 用 Read/Bash 打开"}
+                    </span>
+                  </div>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="goal">目标</Label>
+                  <Textarea
+                    id="goal"
+                    className="min-h-32"
+                    placeholder="要达成什么，例如：拿下后台管理权限、获取服务器权限"
+                    value={goal}
+                    onChange={(e) => setGoal(e.target.value)}
+                  />
+                </div>
+              </>
+            )}
             <Field>
               <FieldLabel htmlFor="source-tasks">关联任务</FieldLabel>
               <SourceTaskPicker
@@ -3373,7 +3446,8 @@ function CreateTaskSheet({
                   <label htmlFor="seed-first-intent" className="flex items-center gap-2 text-sm">
                     <Checkbox
                       id="seed-first-intent"
-                      checked={seedFirstIntent}
+                      checked={!assessment && seedFirstIntent}
+                      disabled={!!assessment}
                       onCheckedChange={(v) => setSeedFirstIntent(!!v)}
                     />
                     直接下发首个意图（描述+目标）
@@ -3406,7 +3480,7 @@ function CreateTaskSheet({
           <SheetClose asChild>
             <Button variant="outline">取消</Button>
           </SheetClose>
-          <Button onClick={createTask} disabled={creating || uploading}>
+          <Button onClick={createTask} disabled={creating || uploading || (!!assessment && (!assessmentReady?.canCreate || assessmentReady.key !== assessmentPreparationKey(assessment, llmProfileIDs)))}>
             {creating && <Spinner data-icon="inline-start" />}
             {creating ? "创建中" : "创建"}
           </Button>

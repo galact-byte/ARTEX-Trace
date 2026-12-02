@@ -25,6 +25,10 @@ WebView2 包含默认启用的 Microsoft Defender SmartScreen，并可能收集�
 
 桌面窗口使用 Wails v3（MIT），复用现有 Go HTTP 服务；前端使用 Next.js、React 及 package-lock.json 中锁定的组件。依赖的源码、版本与许可由 go.mod、go.sum 和 web/package-lock.json 记录。各组件的原有版权与许可不因本项目更名而改变。
 
+## shadcn 样式
+
+前端保留 shadcn 4.23.1 的 Tailwind 样式，源文件为 `web/src/styles/shadcn.css`，未修改其样式规则；不再依赖该项目的组件生成 CLI。上游源码：https://github.com/shadcn-ui/ui 。版权为 Copyright (c) 2023 shadcn，采用 MIT 许可，完整许可随包保留在 `licenses/shadcn-LICENSE.md`，源文件也保留版权与许可声明。
+
 ## go-mitmproxy
 
 录制代理基于 liqiang 的 go-mitmproxy v1.9.2（https://github.com/lqqyt2423/go-mitmproxy）。源码中的 `third_party/go-mitmproxy/` 保留所用组件及原许可；本地补丁增加独立上游 CA 证书池、严格目标名称校验和无 SNI 兼容。分发二进制时保留以下原许可：

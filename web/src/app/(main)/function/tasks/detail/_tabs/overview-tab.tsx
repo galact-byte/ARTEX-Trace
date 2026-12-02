@@ -20,6 +20,7 @@ import {
   XIcon,
 } from "lucide-react";
 
+import { FindingVerification } from "@/components/finding-verification";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -418,6 +419,20 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const open = intents.filter((i) => i.state === "open");
   const blocked = intents.filter((i) => i.state === "blocked");
   const taskFindings = findings.filter((f) => f.task_id === taskId);
+  const taskFindingsByTier = taskFindings.reduce(
+    (acc, f) => {
+      const tier = f.verification?.tier ?? "clue";
+      if (tier === "verified") acc.verified += 1;
+      else if (tier === "pending") acc.pending += 1;
+      else acc.clue += 1;
+      return acc;
+    },
+    { verified: 0, pending: 0, clue: 0 },
+  );
+  const taskFindingsSub =
+    taskFindings.length > 0
+      ? `已复验 ${taskFindingsByTier.verified} · 待核实 ${taskFindingsByTier.pending} · 线索 ${taskFindingsByTier.clue}`
+      : "本任务";
   const goalsPct = task?.goals_total ? Math.round(((task.goals_met ?? 0) / task.goals_total) * 100) : 0;
   // token 合计（跨全部模型），用于卡片头部总览。
   const tokenTotals = modelTokens.reduce(
@@ -968,8 +983,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           </CardHeader>
           <CardContent className="grid grid-cols-2 gap-3 text-sm">
             <div>
-              <div className="text-2xl font-semibold tabular-nums text-red-600">{taskFindings.length}</div>
-              <div className="text-xs text-muted-foreground">确认漏洞</div>
+              <div className="text-2xl font-semibold tabular-nums text-red-600">{taskFindingsByTier.verified}</div>
+              <div className="text-xs text-muted-foreground">已复验发现</div>
             </div>
             <div>
               <div className="text-2xl font-semibold tabular-nums text-blue-600">{running.length}</div>
@@ -997,6 +1012,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               <div key={f.id} className="flex items-center gap-2 text-sm">
                 <StatusBadge domain="severity" value={f.severity} dot />
                 <span className="min-w-0 flex-1 truncate">{f.summary}</span>
+                <div className="shrink-0">
+                  <FindingVerification finding={f} compact />
+                </div>
               </div>
             ))}
             {taskFindings.length === 0 && <p className="text-sm text-muted-foreground">暂无发现</p>}
@@ -1047,7 +1065,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {/* Stat cards */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
         <StatCard label="待领意图" value={open.length} icon={ShieldCheckIcon} sub="frontier 开放" />
-        <StatCard label="确认发现" value={taskFindings.length} icon={BugIcon} sub="本任务" />
+        <StatCard label="任务发现" value={taskFindings.length} icon={BugIcon} sub={taskFindingsSub} />
         <StatCard label="意图总数" value={intents.length} icon={AlertTriangleIcon} sub="本任务全部意图" />
       </div>
     </div>

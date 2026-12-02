@@ -442,27 +442,33 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	} else {
 		out["frontier_open"] = len(fr)
 	}
-	// findings (confirmed vulns) and facts (worker exploration results) are
-	// now distinct node kinds. recent_facts surfaces fact summaries (esp.
-	// negative results) so the planner sees them in one call; full content
-	// via node_detail(id).
-	vulnNodes, _ := t.ts.ListByKind(db.KindFinding, 1000)
+	// Finding records are not proof of a current vulnerability. Read the same
+	// immutable verification history used by the findings page.
+	vulnNodes, findingErr := t.ts.ListByKind(db.KindFinding, 10)
+	if findingErr == nil {
+		findingErr = t.ts.PopulateFindingTrafficIDs(vulnNodes)
+	}
+	verification := findingVerificationOverview(t.ts)
+	out["finding_verification"] = verification
+	if verification["available"] == true {
+		out["findings_total"] = verification["total"]
+	}
+	out["finding_evidence_note"] = "findings_total 是记录数，不是确认漏洞数。clue 是线索，pending 是待复验；verified 包括 reproduced（已复现）和 fixed（已修复），fixed 不能作为仍存在漏洞的证据。目标达成须核对最新复验和具体目标，不能只看数量或 state。"
+	if findingErr != nil {
+		out["finding_list_error"] = "漏洞明细读取失败，不能据此判断没有漏洞或已验证。"
+		vulnNodes = nil
+	}
 	factNodes, _ := t.ts.ListByKind(db.KindFact, 1000) // newest first
-	out["findings_total"] = len(vulnNodes)             // 确认漏洞总数（目标判定看它）；明细见 finding_list（最新一窗）
 	out["facts"] = len(factNodes)                      // 探索事实/结论数（含否定结论）
 	// findings 是任务里最高价值的产物 → 概览带最新一窗（≤10 条，vulnNodes 已按 id 降序即最新在前），
-	// 让 planner 每轮判目标时一眼看到最近确认的漏洞；全量/更早的用 list_findings 取。
-	// 每条只留 {id, summary, from_intent?}：from_intent 是产生本漏洞的意图。
-	// evidence/assets/vulnclass/severity/state 等仍可用 list_findings / node_detail(id) 取。
+	// 让 planner 每轮看到最新记录及其真实复验分级；详情用 node_detail(id) 取。
 	const findingListCap = 10
 	findingList := make([]map[string]any, 0, findingListCap)
 	for _, n := range vulnNodes {
 		if len(findingList) >= findingListCap {
 			break
 		}
-		var fp map[string]any
-		_ = json.Unmarshal(n.Payload, &fp)
-		m := map[string]any{"id": n.ID, "summary": fp["summary"]}
+		m := compactFinding(n)
 		if from := factFrom[n.ID]; from > 0 {
 			m["from_intent"] = from // 本漏洞由哪个意图产生
 		}
@@ -732,7 +738,15 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		item["hints"] = hintSummary
 
 		facts, _ := ts.ListByKind(db.KindFact, relatedOverviewMaxFactsPerSource)
-		findings, _ := ts.ListByKind(db.KindFinding, relatedOverviewMaxFindingsPerTask)
+		findings, findingErr := ts.ListByKind(db.KindFinding, relatedOverviewMaxFindingsPerTask)
+		if findingErr == nil {
+			findingErr = ts.PopulateFindingTrafficIDs(findings)
+		}
+		item["finding_verification"] = findingVerificationOverview(ts)
+		if findingErr != nil {
+			item["finding_list_error"] = "关联任务漏洞明细读取失败，不能据此判断没有漏洞或已验证。"
+			findings = nil
+		}
 		intentNodes, _ := ts.ListByKind(db.KindIntent, 300)
 		terminalIntent := make(map[int64]bool, len(intentNodes))
 		for _, intent := range intentNodes {
@@ -891,11 +905,26 @@ func compactNode(n *db.Node) map[string]any {
 	return m
 }
 
-// compactFinding is compactNode plus the vuln-specific vulnclass/severity.
+func findingVerificationOverview(ts *db.ExplorationStore) map[string]any {
+	counts, err := ts.FindingVerificationCounts()
+	if err != nil {
+		return map[string]any{"available": false, "note": "复验分级读取失败，不能把记录数当作确认漏洞数。"}
+	}
+	return map[string]any{
+		"available": true, "total": counts.Total, "clue": counts.Clue,
+		"pending": counts.Pending, "verified": counts.Verified,
+		"reproduced": counts.Reproduced, "fixed": counts.Fixed,
+	}
+}
+
+// compactFinding includes verification independently of editable node payloads.
 func compactFinding(n *db.Node) map[string]any {
 	var p map[string]any
 	_ = json.Unmarshal(n.Payload, &p)
 	m := map[string]any{"id": n.ID, "state": n.State, "summary": p["summary"]}
+	if n.Verification != nil {
+		m["verification"] = n.Verification
+	}
 	if n.Inherited {
 		inheritedMap(m, n.SourceTaskID)
 	}
@@ -909,10 +938,13 @@ func compactFinding(n *db.Node) map[string]any {
 }
 
 func (t *ToolSet) listFindings() actool.CoreTool {
-	return t.readExpTool("list_findings", "列本任务及直接关联任务的【确认漏洞】(紧凑：id+task_id+intent_id+vulnclass+severity+摘要+状态)。关联任务条目带 source_task_id/inherited=true 且只读。这里只含漏洞；普通探索事实用 list_facts，详情用 node_detail(id)。",
+	return t.readExpTool("list_findings", "列本任务及直接关联任务的漏洞记录（含线索、待复验和已复验；verification 独立于人工 state）。verified 包括 reproduced 与 fixed，fixed 不代表仍存在漏洞。关联任务条目带 source_task_id/inherited=true 且只读。普通探索事实用 list_facts，详情用 node_detail(id)。",
 		obj(map[string]any{}),
 		func(context.Context, json.RawMessage) (actool.Result, error) {
-			f, _ := t.ts.ListByKindWithSources(db.KindFinding, 500)
+			f, err := t.ts.ListByKindWithSources(db.KindFinding, 500)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			if err := t.ts.PopulateFindingTrafficIDs(f); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}

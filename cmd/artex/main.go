@@ -18,6 +18,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/internal/backend"
+	"github.com/Autumn-27/artex/internal/miniappcapture"
 	"github.com/Autumn-27/artex/selfupdate"
 	"github.com/Autumn-27/artex/server"
 )
@@ -51,6 +52,9 @@ func main() {
 }
 
 func run() int {
+	if handled, code := miniappcapture.RunHelper(os.Args[1:]); handled {
+		return code
+	}
 	if handled, code := selfupdate.RunHelper(); handled {
 		return code
 	}

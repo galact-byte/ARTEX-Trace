@@ -213,7 +213,7 @@ jobs:
           NEXT_EXPORT: "1"
         run: |
           npm --prefix web ci --no-audit --no-fund
-          (cd web && npx tsc --noEmit && node --test src/lib/*.test.mjs)
+          (cd web && npx tsc --noEmit && node --test src/lib/*.test.mjs src/lib/fonts/*.test.mjs)
           npm --prefix web run build
           printf '%s' "$GITHUB_SHA" > web/out/SOURCE_REVISION
       - uses: actions/upload-artifact@v4

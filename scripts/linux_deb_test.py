@@ -2,10 +2,12 @@
 
 import pathlib
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
+@unittest.skipUnless(sys.platform == "linux", "Debian archives require native Linux tools and POSIX symlinks")
 class LinuxDebTests(unittest.TestCase):
     def setUp(self):
         import linux_deb
