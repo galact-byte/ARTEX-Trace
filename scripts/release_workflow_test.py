@@ -21,6 +21,14 @@ class FrontendReleaseCoverageTests(unittest.TestCase):
         self.assertEqual(tests - covered, set(), "Release omits frontend regression tests")
 
 
+class ReleaseNotesTests(unittest.TestCase):
+    def test_latest_release_notes_do_not_repeat_page_title(self):
+        releases = pathlib.Path(__file__).resolve().parents[1] / "releases"
+        latest = max(releases.glob("v[0-9]*.md"), key=lambda p: tuple(map(int, re.findall(r"\d+", p.stem))))
+        self.assertNotRegex(latest.read_text(encoding="utf-8"), r"(?m)^#\s+ARTEX Trace\b",
+                            "GitHub already renders the release title above the body")
+
+
 class AutomaticUpdateReleaseGateTests(unittest.TestCase):
     def test_publication_requires_native_packages_and_product_update_regression(self):
         root = pathlib.Path(__file__).resolve().parents[1]
